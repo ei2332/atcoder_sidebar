@@ -32,9 +32,7 @@ export class Sidebar {
             const style = document.documentElement.style;
             style.setProperty('--acs-panel-width', Settings.value.panelWidth + 'px');
             style.setProperty('--acs-panel-height', Settings.value.panelHeight + 'px');
-            const {backgroundColor, accentColor} = Settings.value;
-            style.setProperty('--acs-bg', backgroundColor);
-            style.setProperty('--acs-ink', contrastingText(backgroundColor));
+            const {accentColor} = Settings.value;
             style.setProperty('--acs-accent', accentColor);
             style.setProperty('--acs-accent-ink', contrastingText(accentColor));
             this.panel.classList.toggle('acs-hide-clock', Settings.value.hidePageClock);

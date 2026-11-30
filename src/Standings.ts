@@ -9,7 +9,7 @@ export type RawStandings = {TaskInfo: {TaskScreenName: string; Assignment: strin
 type Status = 'ac' | 'pending' | 'wa' | 'none';
 export type State = Readonly<{judging: boolean; fixed: boolean}>;
 type Task = Readonly<{name: string; assignment: string}>;
-type Data = State & {
+export type Data = State & {
     readonly taskMeta: readonly Task[];
     readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[]; readonly solvedByCurrentUser: boolean})[];
     readonly standings: readonly Readonly<{user: string; rank: number; rating: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
@@ -38,8 +38,7 @@ function innerRating(rating: number, competitions: number) {
 export class Standings {
     static readonly events = new EventTarget();
     static get data() { return Storage.get<Data>('standings'); }
-    static update(raw: RawStandings) {
-        const previous = this.data;
+    static process(raw: RawStandings): Data {
         const {currentUser} = ParsePage.info;
         const users = favorites();
         const rows = raw.StandingsData;
@@ -62,7 +61,12 @@ export class Standings {
         })).sort((a, b) => a.rank - b.rank || b.rating - a.rating || a.user.localeCompare(b.user, 'en'));
         const judging = Object.values(me?.TaskResults ?? {}).some(result => result?.Pending);
         const fixed = raw.Fixed === true;
-        Storage.set<Data>('standings', {taskMeta, tasks, standings, judging, fixed});
+        return {taskMeta, tasks, standings, judging, fixed};
+    }
+    static apply(data: Data) {
+        const previous = this.data;
+        const {judging, fixed} = data;
+        Storage.set('standings', data);
         this.events.dispatchEvent(new CustomEvent<State>('updated', {detail: {judging, fixed}}));
         if (judging !== (previous?.judging ?? false)) this.events.dispatchEvent(new Event(judging ? 'judgeStart' : 'judgeEnd'));
         if (fixed && !previous?.fixed) this.events.dispatchEvent(new Event('fixed'));

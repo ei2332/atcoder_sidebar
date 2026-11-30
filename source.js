@@ -2,7 +2,7 @@
 // @name         AtCoder Sidebar
 // @name:ja      AtCoder サイドバー
 // @namespace    https://github.com/ei2332
-// @version      2.0.0
+// @version      2.1.0
 // @description  Displays favorite-user standings and problem statistics on AtCoder contest pages.
 // @description:ja AtCoderのコンテストページに、お気に入り順位表と問題統計を表示します。
 // @match        https://atcoder.jp/contests/*
@@ -16,16 +16,16 @@
 (() => {
   // src/API.ts
   var API = class {
-    static json(url) {
+    static json(url, timeout) {
       return new Promise((resolve, reject) => {
         const fail = () => reject(new Error("\u9806\u4F4D\u8868\u306E\u901A\u4FE1\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
         GM_xmlhttpRequest({
           method: "GET",
           url,
-          timeout: 3e4,
+          timeout,
           onerror: fail,
           onabort: fail,
-          ontimeout: fail,
+          ontimeout: () => reject(new DOMException("\u9806\u4F4D\u8868\u306E\u53D6\u5F97\u671F\u9650\u3092\u8D85\u3048\u307E\u3057\u305F", "TimeoutError")),
           onload(response) {
             if (response.status < 200 || response.status >= 300) {
               reject(new Error("HTTP " + response.status));
@@ -129,8 +129,7 @@
     static get data() {
       return Storage.get("standings");
     }
-    static update(raw) {
-      const previous = this.data;
+    static process(raw) {
       const { currentUser } = ParsePage.info;
       const users = favorites();
       const rows = raw.StandingsData;
@@ -157,7 +156,12 @@
       })).sort((a, b) => a.rank - b.rank || b.rating - a.rating || a.user.localeCompare(b.user, "en"));
       const judging = Object.values(me?.TaskResults ?? {}).some((result) => result?.Pending);
       const fixed = raw.Fixed === true;
-      Storage.set("standings", { taskMeta, tasks, standings, judging, fixed });
+      return { taskMeta, tasks, standings, judging, fixed };
+    }
+    static apply(data) {
+      const previous = this.data;
+      const { judging, fixed } = data;
+      Storage.set("standings", data);
       this.events.dispatchEvent(new CustomEvent("updated", { detail: { judging, fixed } }));
       if (judging !== (previous?.judging ?? false)) this.events.dispatchEvent(new Event(judging ? "judgeStart" : "judgeEnd"));
       if (fixed && !previous?.fixed) this.events.dispatchEvent(new Event("fixed"));
@@ -238,9 +242,7 @@
 
   // src/Settings.ts
   var defaults = { panelWidth: 340, panelHeight: 340, updateInterval: 30, pendingUpdateInterval: 5 };
-  var colorDefaults = { backgroundColor: "#ffffff", accentColor: "#00a0e9" };
-  var colorKeys = ["backgroundColor", "accentColor"];
-  var initialConfig = { ...defaults, ...colorDefaults, hidePageClock: true };
+  var initialConfig = { ...defaults, accentColor: "#00a0e9", hidePageClock: true };
   function validColor(value) {
     return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
   }
@@ -254,6 +256,12 @@
     static get value() {
       return this.current;
     }
+    static pollInterval(judging) {
+      const key2 = judging ? "pendingUpdateInterval" : "updateInterval";
+      const saved = Storage.getPersistent("config");
+      const seconds = saved?.[key2];
+      return 1e3 * (valid(seconds) ? seconds : this.current[key2]);
+    }
     static init() {
       const saved = Storage.getPersistent("config");
       const config = { ...initialConfig };
@@ -265,16 +273,13 @@
           const value = saved[key2];
           if (valid(value)) config[key2] = value;
         }
-        for (const key2 of colorKeys) {
-          const color = saved[key2];
-          if (validColor(color)) config[key2] = color;
-        }
+        if ("accentColor" in saved && validColor(saved.accentColor)) config.accentColor = saved.accentColor;
       }
       this.current = Object.freeze(config);
     }
     static save(config) {
       if (!keys.every((key2) => valid(config[key2]))) throw new Error("\u6B63\u306E\u6570\u5024\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
-      if (!colorKeys.every((key2) => validColor(config[key2]))) throw new Error("\u6709\u52B9\u306ARGB\u8272\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044");
+      if (!validColor(config.accentColor)) throw new Error("\u6709\u52B9\u306ARGB\u8272\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044");
       if (Object.keys(initialConfig).every((key2) => config[key2] === this.current[key2])) return;
       Storage.setPersistent("config", config);
       this.current = Object.freeze({ ...config });
@@ -284,57 +289,165 @@
 
   // src/Scheduler.ts
   var Scheduler = class {
-    constructor(update) {
-      this.update = update;
+    constructor(sync, fetch, display) {
+      this.sync = sync;
+      this.fetch = fetch;
+      this.display = display;
     }
-    update;
+    sync;
+    fetch;
+    display;
     timer;
     running = false;
-    failed = false;
-    state = { judging: false, fixed: false };
+    pending = false;
+    displayed;
+    interval(data) {
+      return Settings.pollInterval(data.judging);
+    }
     start() {
-      Standings.events.addEventListener("updated", (event) => {
-        this.state = event.detail;
-      });
+      const wake = () => void this.run();
+      this.sync.subscribe(wake);
       let config = Settings.value;
       Settings.events.addEventListener("changed", () => {
         const previous = config;
         config = Settings.value;
-        if (this.timer !== void 0 && !this.failed && (previous.updateInterval !== config.updateInterval || previous.pendingUpdateInterval !== config.pendingUpdateInterval)) {
-          this.schedule();
+        if (previous.updateInterval !== config.updateInterval || previous.pendingUpdateInterval !== config.pendingUpdateInterval) {
+          void this.sync.reschedule((data) => this.interval(data)).then(wake, wake);
         }
       });
-      document.addEventListener("visibilitychange", () => {
-        this.clear();
-        if (!document.hidden) void this.run();
-      });
-      void this.run();
-    }
-    clear() {
-      window.clearTimeout(this.timer);
-      this.timer = void 0;
-    }
-    schedule() {
-      this.clear();
-      if (document.hidden || this.state.fixed) return;
-      const config = Settings.value;
-      const seconds = this.failed ? 10 : this.state.judging ? config.pendingUpdateInterval : config.updateInterval;
-      this.timer = window.setTimeout(() => void this.run(), Math.min(2147483647, seconds * 1e3));
+      wake();
     }
     async run() {
-      if (this.running || document.hidden || this.state.fixed) return;
-      this.clear();
+      if (this.running) {
+        this.pending = true;
+        return;
+      }
       this.running = true;
+      window.clearTimeout(this.timer);
+      let next;
       try {
-        await this.update();
-        this.failed = false;
+        const claim = await this.sync.claim();
+        let state = claim.state;
+        this.show(state.snapshot);
+        if (claim.lease) {
+          const { lease } = claim;
+          let outcome;
+          try {
+            const remaining = lease.deadline - Date.now();
+            if (remaining <= 0) throw new DOMException("\u671F\u9650\u5207\u308C", "TimeoutError");
+            const data = await this.fetch(remaining);
+            outcome = Date.now() >= lease.deadline ? "timeout" : { data, interval: this.interval(data) };
+          } catch (error) {
+            outcome = error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : "error";
+            console.warn("[AtCoder Sidebar]", error);
+          }
+          state = await this.sync.finish(lease, outcome);
+          this.show(state.snapshot);
+        }
+        if (!state.snapshot?.data.fixed || state.owner || state.retrying) next = state.next;
       } catch (error) {
         console.error("[AtCoder Sidebar]", error);
-        this.failed = true;
+        next = Date.now() + 1e4;
       } finally {
         this.running = false;
-        this.schedule();
+        if (this.pending) {
+          this.pending = false;
+          next = Date.now();
+        }
+        if (next !== void 0) {
+          this.timer = window.setTimeout(() => void this.run(), Math.min(2147483647, Math.max(0, next - Date.now())));
+        }
       }
+    }
+    show(snapshot) {
+      if (snapshot && snapshot.id !== this.displayed) {
+        this.display(snapshot.data);
+        this.displayed = snapshot.id;
+      }
+    }
+  };
+
+  // src/TabSync.ts
+  var initialAllowance = 5e3;
+  var fixedCacheLifetime = 30 * 6e4;
+  var TabSync = class {
+    constructor(key2) {
+      this.key = key2;
+      this.channel = new BroadcastChannel(key2);
+      this.database = new Promise((resolve, reject) => {
+        const request = indexedDB.open("acs-tab-sync-v1", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("contests");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    key;
+    channel;
+    database;
+    subscribe(wake) {
+      this.channel.onmessage = wake;
+    }
+    // Keep network and standings processing outside the lock. Resolve only after commit.
+    async transaction(change) {
+      const db = await this.database;
+      return navigator.locks.request(this.key, () => new Promise((resolve, reject) => {
+        const tx = db.transaction("contests", "readwrite");
+        const store = tx.objectStore("contests");
+        const read = store.get(this.key);
+        let state;
+        read.onsuccess = () => {
+          state = read.result ?? { next: 0, allowance: initialAllowance };
+          if (change(state)) store.put(state, this.key);
+        };
+        tx.oncomplete = () => resolve(state);
+        tx.onabort = () => reject(tx.error ?? new Error("\u9806\u4F4D\u8868\u306E\u540C\u671F\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
+      }));
+    }
+    async claim() {
+      let lease;
+      const state = await this.transaction((record) => {
+        const now = Date.now();
+        if (record.next > now) return false;
+        if (record.snapshot?.data.fixed && now - record.snapshot.saved < fixedCacheLifetime) return false;
+        record.owner = crypto.randomUUID();
+        record.next = now + record.allowance;
+        lease = { id: record.owner, deadline: record.next };
+        return true;
+      });
+      return { state, lease };
+    }
+    async finish(lease, outcome) {
+      let notify = false;
+      const state = await this.transaction((record) => {
+        const owns = record.owner === lease.id && record.next === lease.deadline;
+        if (outcome === "timeout") {
+          record.allowance = Math.min(3e4, record.allowance + 5e3);
+        } else if (!owns) return false;
+        if (!owns) return true;
+        delete record.owner;
+        const now = Date.now();
+        notify = true;
+        record.retrying = typeof outcome === "string";
+        if (typeof outcome === "object") {
+          record.snapshot = { id: lease.id, saved: now, data: outcome.data };
+          record.next = now + outcome.interval;
+          record.allowance = Math.max(3e3, record.allowance - 1e3);
+        } else {
+          record.next = outcome === "timeout" ? now : now + 1e4;
+        }
+        return true;
+      });
+      if (notify) this.channel.postMessage("updated");
+      return state;
+    }
+    async reschedule(interval) {
+      let changed = false;
+      await this.transaction((record) => {
+        if (record.owner || record.retrying || !record.snapshot || record.snapshot.data.fixed) return false;
+        record.next = record.snapshot.saved + interval(record.snapshot.data);
+        return changed = true;
+      });
+      if (changed) this.channel.postMessage("updated");
     }
   };
 
@@ -373,7 +486,6 @@
         ]));
         return input;
       }
-      const background = colorInput("\u80CC\u666F\u8272", Settings.value.backgroundColor);
       const accent = colorInput("\u30A2\u30AF\u30BB\u30F3\u30C8\u8272", Settings.value.accentColor);
       const hideClock = createElement("input", { attributes: { type: "checkbox" } });
       hideClock.checked = Settings.value.hidePageClock;
@@ -400,7 +512,6 @@
         const config = {
           ...Settings.value,
           hidePageClock: hideClock.checked,
-          backgroundColor: background.value,
           accentColor: accent.value
         };
         for (const [key2, input] of inputs) config[key2] = input.valueAsNumber;
@@ -419,7 +530,7 @@
   };
 
   // src/sidebar.css
-  var sidebar_default = 'body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {\n    display: none !important;\n}\n\n:root {\n    --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));\n    --acs-panel-width: 340px;\n    --acs-panel-height: 340px;\n    --acs-drawer-width: min(var(--acs-panel-width), calc(100vw - 44px));\n    --acs-drawer-height: min(var(--acs-panel-height), calc(100vh - 44px));\n}\n\n#acs-sidebar {\n    position: fixed;\n    z-index: 9998;\n    display: flex;\n    flex-direction: column;\n    box-sizing: border-box;\n    color: var(--acs-ink);\n    width: var(--acs-drawer-width);\n    height: var(--acs-drawer-height);\n    overflow: hidden;\n    background: var(--acs-bg);\n    border: 1px solid #ccc;\n    border-radius: var(--acs-corners);\n    box-shadow: -2px -2px 12px rgba(0, 0, 0, 0.15);\n    transform: translate(var(--acs-slide-x, 0), var(--acs-slide-y, 0));\n    visibility: hidden;\n    transition: transform 0.3s ease, visibility 0s 0.3s;\n}\n\n#acs-sidebar.is-open {\n    transform: none;\n    visibility: visible;\n    transition-delay: 0s;\n}\n\n#acs-sidebar-toggle {\n    position: fixed;\n    z-index: 9999;\n    width: max-content;\n    height: max-content;\n    white-space: nowrap;\n    padding: 12px 6px;\n    color: var(--acs-accent-ink);\n    font-size: 13px;\n    writing-mode: vertical-rl;\n    cursor: grab;\n    touch-action: none;\n    user-select: none;\n    background: var(--acs-accent);\n    border: 0;\n    border-radius: var(--acs-corners);\n    transition: transform 0.3s ease;\n}\n\n#acs-sidebar[data-edge="left"], #acs-sidebar-toggle[data-edge="left"] {\n    left: 0;\n    --acs-corners: 0 5px 5px 0;\n    --acs-slide-x: -100%;\n    --acs-open-x: var(--acs-drawer-width);\n}\n#acs-sidebar[data-edge="right"], #acs-sidebar-toggle[data-edge="right"] {\n    right: 0;\n    --acs-corners: 5px 0 0 5px;\n    --acs-slide-x: 100%;\n    --acs-open-x: calc(-1 * var(--acs-drawer-width));\n}\n#acs-sidebar[data-edge="left"], #acs-sidebar[data-edge="right"],\n#acs-sidebar-toggle[data-edge="left"], #acs-sidebar-toggle[data-edge="right"] {\n    top: var(--acs-along);\n    translate: 0 var(--acs-offset);\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar-toggle[data-edge="top"] {\n    top: 0;\n    --acs-corners: 0 0 5px 5px;\n    --acs-slide-y: -100%;\n    --acs-open-y: var(--acs-drawer-height);\n}\n#acs-sidebar[data-edge="bottom"], #acs-sidebar-toggle[data-edge="bottom"] {\n    bottom: 0;\n    --acs-corners: 5px 5px 0 0;\n    --acs-slide-y: 100%;\n    --acs-open-y: calc(-1 * var(--acs-drawer-height));\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar[data-edge="bottom"],\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    left: var(--acs-along);\n    translate: var(--acs-offset) 0;\n}\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    writing-mode: horizontal-tb;\n    padding: 6px 12px;\n}\n#acs-sidebar-toggle.is-open {\n    cursor: pointer;\n    transform: translate(var(--acs-open-x, 0), var(--acs-open-y, 0));\n}\n#acs-sidebar-toggle.is-dragging {\n    inset: var(--acs-drag-y) auto auto var(--acs-drag-x);\n    transition: none;\n    transform: none;\n    translate: none;\n    cursor: grabbing;\n}\n\n#acs-tab-bar {\n    display: flex;\n    flex-shrink: 0;\n    align-items: center;\n    min-width: 0;\n    overflow-x: auto;\n    background: var(--acs-surface);\n    border-bottom: 2px solid var(--acs-accent);\n}\n\n.acs-tab-button {\n    flex: 0 0 auto;\n    padding: 6px 14px;\n    margin-bottom: -2px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    white-space: nowrap;\n    cursor: pointer;\n    background: none;\n    border: 0;\n    border-bottom: 2px solid transparent;\n}\n\n.acs-tab-button.is-active {\n    color: var(--acs-accent-ink);\n    background: var(--acs-accent);\n    border-bottom-color: var(--acs-accent);\n}\n\n#acs-clock {\n    flex: 0 0 auto;\n    padding: 0 10px;\n    margin-left: auto;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    font-variant-numeric: tabular-nums;\n    white-space: nowrap;\n}\n\n.acs-panel-content {\n    display: none;\n    flex: 1;\n    min-height: 0;\n    padding: 0 8px 8px;\n    overflow: auto;\n}\n\n.acs-panel-content.is-active {\n    display: block;\n}\n\n.acs-message {\n    padding: 16px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    text-align: center;\n}\n\n.acs-problems-table {\n    width: 100%;\n    font-size: 11px;\n    table-layout: fixed;\n    border-collapse: collapse;\n}\n\n.acs-problems-table th {\n    padding: 3px 4px;\n    font-size: 10px;\n    text-align: center;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-problems-table th:nth-child(1) { width: 36px; }\n.acs-problems-table th:nth-child(2) { width: 54px; }\n.acs-problems-table th:nth-child(3) { width: auto; }\n\n.acs-problems-table td {\n    padding: 3px 4px;\n    text-align: center;\n    vertical-align: middle;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-problem-label a {\n    color: inherit;\n    font-weight: bold;\n    text-decoration: underline var(--acs-accent) 2px;\n}\n\n.acs-problem-label a:hover {\n    text-decoration: underline;\n}\n\n.acs-rate-bar {\n    display: flex;\n    width: 100%;\n    height: 10px;\n    overflow: hidden;\n    border-radius: 2px;\n}\n\n.acs-rate-bar > span {\n    display: block;\n    height: 100%;\n}\n\n.acs-standings-table {\n    font-size: 12px;\n    white-space: nowrap;\n    border-spacing: 0;\n    border-collapse: separate;\n}\n\n.acs-standings-table th,\n.acs-standings-table td {\n    padding: 4px 5px;\n    text-align: center;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-standings-table thead th {\n    position: sticky;\n    top: 0;\n    z-index: 2;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-sticky {\n    position: sticky;\n    z-index: 1;\n    background: var(--acs-bg);\n}\n\n.acs-sticky-rank { left: 0; }\n.acs-sticky-user { left: 30px; }\n\nthead .acs-sticky {\n    z-index: 3;\n    background: var(--acs-surface);\n}\n\n.acs-user {\n    width: 90px;\n    max-width: 90px;\n    overflow: hidden;\n    text-align: left !important;\n    text-overflow: ellipsis;\n}\n\n.acs-status-ac { color: #009900; font-weight: bold; }\n.acs-status-wa { color: #cc0000; }\n\n.acs-current-user td, .acs-solved-problem td { color: #222; }\n.acs-current-user td { background: #fff176 !important; }\n.acs-solved-problem td { background: #81c784 !important; }\n\n#acs-settings-dialog {\n    width: 300px;\n    max-width: calc(100vw - 32px);\n    border: 0;\n    margin: auto;\n    padding: 20px;\n    background: #fff;\n    border-radius: 8px;\n    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);\n}\n\n#acs-settings-dialog::backdrop {\n    background: rgba(0, 0, 0, 0.5);\n}\n\n#acs-settings-dialog h3 {\n    margin-top: 0;\n    font-size: 16px;\n}\n\n.acs-settings-row { margin-bottom: 12px; }\n\n.acs-settings-row label {\n    display: block;\n    margin-bottom: 4px;\n    color: #333;\n    font-size: 12px;\n    text-align: left;\n}\n\n.acs-settings-row input[type="number"] {\n    box-sizing: border-box;\n    width: 100%;\n    padding: 4px;\n    border: 1px solid #ccc;\n    border-radius: 4px;\n}\n\n.acs-settings-actions {\n    display: flex;\n    gap: 10px;\n    justify-content: flex-end;\n    margin-top: 20px;\n}\n\n.acs-settings-actions button {\n    padding: 6px 12px;\n    font-size: 12px;\n    cursor: pointer;\n    border-radius: 4px;\n}\n\n.acs-settings-cancel {\n    color: #333;\n    background: #eee;\n    border: 1px solid #ccc;\n}\n\n.acs-settings-save {\n    color: #fff;\n    background: #00a0e9;\n    border: 0;\n}\n';
+  var sidebar_default = 'body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {\n    display: none !important;\n}\n\n:root {\n    --acs-bg: #fff;\n    --acs-ink: #333;\n    --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));\n    --acs-panel-width: 340px;\n    --acs-panel-height: 340px;\n    --acs-drawer-width: min(var(--acs-panel-width), calc(100vw - 44px));\n    --acs-drawer-height: min(var(--acs-panel-height), calc(100vh - 44px));\n}\n\n#acs-sidebar {\n    position: fixed;\n    z-index: 9998;\n    display: flex;\n    flex-direction: column;\n    box-sizing: border-box;\n    color: var(--acs-ink);\n    width: var(--acs-drawer-width);\n    height: var(--acs-drawer-height);\n    overflow: hidden;\n    background: var(--acs-bg);\n    border: 1px solid #ccc;\n    border-radius: var(--acs-corners);\n    box-shadow: -2px -2px 12px rgba(0, 0, 0, 0.15);\n    transform: translate(var(--acs-slide-x, 0), var(--acs-slide-y, 0));\n    visibility: hidden;\n    transition: transform 0.3s ease, visibility 0s 0.3s;\n}\n\n#acs-sidebar.is-open {\n    transform: none;\n    visibility: visible;\n    transition-delay: 0s;\n}\n\n#acs-sidebar-toggle {\n    position: fixed;\n    z-index: 9999;\n    width: max-content;\n    height: max-content;\n    white-space: nowrap;\n    padding: 12px 6px;\n    color: var(--acs-accent-ink);\n    font-size: 13px;\n    writing-mode: vertical-rl;\n    cursor: grab;\n    touch-action: none;\n    user-select: none;\n    background: var(--acs-accent);\n    border: 0;\n    border-radius: var(--acs-corners);\n    transition: transform 0.3s ease;\n}\n\n#acs-sidebar[data-edge="left"], #acs-sidebar-toggle[data-edge="left"] {\n    left: 0;\n    --acs-corners: 0 5px 5px 0;\n    --acs-slide-x: -100%;\n    --acs-open-x: var(--acs-drawer-width);\n}\n#acs-sidebar[data-edge="right"], #acs-sidebar-toggle[data-edge="right"] {\n    right: 0;\n    --acs-corners: 5px 0 0 5px;\n    --acs-slide-x: 100%;\n    --acs-open-x: calc(-1 * var(--acs-drawer-width));\n}\n#acs-sidebar[data-edge="left"], #acs-sidebar[data-edge="right"],\n#acs-sidebar-toggle[data-edge="left"], #acs-sidebar-toggle[data-edge="right"] {\n    top: var(--acs-along);\n    translate: 0 var(--acs-offset);\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar-toggle[data-edge="top"] {\n    top: 0;\n    --acs-corners: 0 0 5px 5px;\n    --acs-slide-y: -100%;\n    --acs-open-y: var(--acs-drawer-height);\n}\n#acs-sidebar[data-edge="bottom"], #acs-sidebar-toggle[data-edge="bottom"] {\n    bottom: 0;\n    --acs-corners: 5px 5px 0 0;\n    --acs-slide-y: 100%;\n    --acs-open-y: calc(-1 * var(--acs-drawer-height));\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar[data-edge="bottom"],\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    left: var(--acs-along);\n    translate: var(--acs-offset) 0;\n}\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    writing-mode: horizontal-tb;\n    padding: 6px 12px;\n}\n#acs-sidebar-toggle.is-open {\n    cursor: pointer;\n    transform: translate(var(--acs-open-x, 0), var(--acs-open-y, 0));\n}\n#acs-sidebar-toggle.is-dragging {\n    inset: var(--acs-drag-y) auto auto var(--acs-drag-x);\n    transition: none;\n    transform: none;\n    translate: none;\n    cursor: grabbing;\n}\n\n#acs-tab-bar {\n    display: flex;\n    flex-shrink: 0;\n    align-items: center;\n    min-width: 0;\n    overflow-x: auto;\n    background: var(--acs-surface);\n    border-bottom: 2px solid var(--acs-accent);\n}\n\n.acs-tab-button {\n    flex: 0 0 auto;\n    padding: 6px 14px;\n    margin-bottom: -2px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    white-space: nowrap;\n    cursor: pointer;\n    background: none;\n    border: 0;\n    border-bottom: 2px solid transparent;\n}\n\n.acs-tab-button.is-active {\n    color: var(--acs-accent-ink);\n    background: var(--acs-accent);\n    border-bottom-color: var(--acs-accent);\n}\n\n#acs-clock {\n    flex: 0 0 auto;\n    padding: 0 10px;\n    margin-left: auto;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    font-variant-numeric: tabular-nums;\n    white-space: nowrap;\n}\n\n.acs-panel-content {\n    display: none;\n    flex: 1;\n    min-height: 0;\n    padding: 0 8px 8px;\n    overflow: auto;\n}\n\n.acs-panel-content.is-active {\n    display: block;\n}\n\n.acs-message {\n    padding: 16px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    text-align: center;\n}\n\n.acs-problems-table {\n    width: 100%;\n    font-size: 11px;\n    table-layout: fixed;\n    border-collapse: collapse;\n}\n\n.acs-problems-table th {\n    padding: 3px 4px;\n    font-size: 10px;\n    text-align: center;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-problems-table th:nth-child(1) { width: 36px; }\n.acs-problems-table th:nth-child(2) { width: 54px; }\n.acs-problems-table th:nth-child(3) { width: auto; }\n\n.acs-problems-table td {\n    padding: 3px 4px;\n    text-align: center;\n    vertical-align: middle;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-problem-label a {\n    color: inherit;\n    font-weight: bold;\n    text-decoration: underline var(--acs-accent) 2px;\n}\n\n.acs-problem-label a:hover {\n    text-decoration: underline;\n}\n\n.acs-rate-bar {\n    display: flex;\n    width: 100%;\n    height: 10px;\n    overflow: hidden;\n    border-radius: 2px;\n}\n\n.acs-rate-bar > span {\n    display: block;\n    height: 100%;\n}\n\n.acs-standings-table {\n    font-size: 12px;\n    white-space: nowrap;\n    border-spacing: 0;\n    border-collapse: separate;\n}\n\n.acs-standings-table th,\n.acs-standings-table td {\n    padding: 4px 5px;\n    text-align: center;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-standings-table thead th {\n    position: sticky;\n    top: 0;\n    z-index: 2;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-sticky {\n    position: sticky;\n    z-index: 1;\n    background: var(--acs-bg);\n}\n\n.acs-sticky-rank { left: 0; }\n.acs-sticky-user { left: 30px; }\n\nthead .acs-sticky {\n    z-index: 3;\n    background: var(--acs-surface);\n}\n\n.acs-user {\n    width: 90px;\n    max-width: 90px;\n    overflow: hidden;\n    text-align: left !important;\n    text-overflow: ellipsis;\n}\n\n.acs-status-ac { color: #009900; font-weight: bold; }\n.acs-status-wa { color: #cc0000; }\n\n.acs-current-user td, .acs-solved-problem td { color: #222; }\n.acs-current-user td { background: #fff176 !important; }\n.acs-solved-problem td { background: #81c784 !important; }\n\n#acs-settings-dialog {\n    width: 300px;\n    max-width: calc(100vw - 32px);\n    border: 0;\n    margin: auto;\n    padding: 20px;\n    background: #fff;\n    border-radius: 8px;\n    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);\n}\n\n#acs-settings-dialog::backdrop {\n    background: rgba(0, 0, 0, 0.5);\n}\n\n#acs-settings-dialog h3 {\n    margin-top: 0;\n    font-size: 16px;\n}\n\n.acs-settings-row { margin-bottom: 12px; }\n\n.acs-settings-row label {\n    display: block;\n    margin-bottom: 4px;\n    color: #333;\n    font-size: 12px;\n    text-align: left;\n}\n\n.acs-settings-row input[type="number"] {\n    box-sizing: border-box;\n    width: 100%;\n    padding: 4px;\n    border: 1px solid #ccc;\n    border-radius: 4px;\n}\n\n.acs-settings-actions {\n    display: flex;\n    gap: 10px;\n    justify-content: flex-end;\n    margin-top: 20px;\n}\n\n.acs-settings-actions button {\n    padding: 6px 12px;\n    font-size: 12px;\n    cursor: pointer;\n    border-radius: 4px;\n}\n\n.acs-settings-cancel {\n    color: #333;\n    background: #eee;\n    border: 1px solid #ccc;\n}\n\n.acs-settings-save {\n    color: #fff;\n    background: #00a0e9;\n    border: 0;\n}\n';
 
   // src/dock.ts
   var edges = ["right", "left", "bottom", "top"];
@@ -554,9 +665,7 @@
         const style = document.documentElement.style;
         style.setProperty("--acs-panel-width", Settings.value.panelWidth + "px");
         style.setProperty("--acs-panel-height", Settings.value.panelHeight + "px");
-        const { backgroundColor, accentColor } = Settings.value;
-        style.setProperty("--acs-bg", backgroundColor);
-        style.setProperty("--acs-ink", contrastingText(backgroundColor));
+        const { accentColor } = Settings.value;
         style.setProperty("--acs-accent", accentColor);
         style.setProperty("--acs-accent-ink", contrastingText(accentColor));
         this.panel.classList.toggle("acs-hide-clock", Settings.value.hidePageClock);
@@ -681,9 +790,12 @@
       Sidebar.init();
       this.renderStandings();
       GM_registerMenuCommand("AtCoder Sidebar \u8A2D\u5B9A", () => SettingHTML.open());
-      this.scheduler = new Scheduler(async () => {
-        const raw = await API.json("https://atcoder.jp/contests/" + encodeURIComponent(contestId) + "/standings/json");
-        Standings.update(raw);
+      const sync = new TabSync("acs:standings:v1:" + JSON.stringify([contestId, ParsePage.info.currentUser]));
+      this.scheduler = new Scheduler(sync, async (timeout) => {
+        const raw = await API.json("https://atcoder.jp/contests/" + encodeURIComponent(contestId) + "/standings/json", timeout);
+        return Standings.process(raw);
+      }, (data) => {
+        Standings.apply(data);
         this.renderStandings();
       });
       this.scheduler.start();

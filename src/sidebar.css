@@ -3,6 +3,8 @@ body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {
 }
 
 :root {
+    --acs-bg: #fff;
+    --acs-ink: #333;
     --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));
     --acs-panel-width: 340px;
     --acs-panel-height: 340px;

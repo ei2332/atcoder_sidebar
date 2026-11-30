@@ -1,8 +1,6 @@
 import {Storage} from './Storage';
 const defaults = {panelWidth: 340, panelHeight: 340, updateInterval: 30, pendingUpdateInterval: 5};
-const colorDefaults = {backgroundColor: '#ffffff', accentColor: '#00a0e9'};
-const colorKeys = ['backgroundColor', 'accentColor'] as const;
-const initialConfig = {...defaults, ...colorDefaults, hidePageClock: true};
+const initialConfig = {...defaults, accentColor: '#00a0e9', hidePageClock: true};
 export type Config = typeof initialConfig;
 function validColor(value: unknown): value is string {
     return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
@@ -17,6 +15,12 @@ export class Settings {
     static readonly events = new EventTarget();
     private static current: Readonly<Config> = initialConfig;
     static get value() { return this.current; }
+    static pollInterval(judging: boolean) {
+        const key = judging ? 'pendingUpdateInterval' : 'updateInterval';
+        const saved = Storage.getPersistent('config') as Partial<Config> | null;
+        const seconds = saved?.[key];
+        return 1000 * (valid(seconds) ? seconds : this.current[key]);
+    }
     static init() {
         const saved = Storage.getPersistent('config');
         const config = {...initialConfig};
@@ -28,16 +32,13 @@ export class Settings {
                 const value = (saved as Partial<Config>)[key];
                 if (valid(value)) config[key] = value;
             }
-            for (const key of colorKeys) {
-                const color = (saved as Partial<Config>)[key];
-                if (validColor(color)) config[key] = color;
-            }
+            if ('accentColor' in saved && validColor(saved.accentColor)) config.accentColor = saved.accentColor;
         }
         this.current = Object.freeze(config);
     }
     static save(config: Config) {
         if (!keys.every(key => valid(config[key]))) throw new Error('正の数値を入力してください');
-        if (!colorKeys.every(key => validColor(config[key]))) throw new Error('有効なRGB色を選択してください');
+        if (!validColor(config.accentColor)) throw new Error('有効なRGB色を選択してください');
         if ((Object.keys(initialConfig) as (keyof Config)[]).every(key => config[key] === this.current[key])) return;
         Storage.setPersistent('config', config);
         this.current = Object.freeze({...config});

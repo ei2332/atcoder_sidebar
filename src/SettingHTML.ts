@@ -25,7 +25,6 @@ export class SettingHTML {
             ]));
             return input;
         }
-        const background = colorInput('背景色', Settings.value.backgroundColor);
         const accent = colorInput('アクセント色', Settings.value.accentColor);
         const hideClock = createElement('input', {attributes: {type: 'checkbox'}});
         hideClock.checked = Settings.value.hidePageClock;
@@ -42,7 +41,7 @@ export class SettingHTML {
         form.addEventListener('submit', event => {
             event.preventDefault();
             const config: Config = {...Settings.value, hidePageClock: hideClock.checked,
-                backgroundColor: background.value, accentColor: accent.value};
+                accentColor: accent.value};
             for (const [key, input] of inputs) config[key] = input.valueAsNumber;
             try {
                 Settings.save(config);

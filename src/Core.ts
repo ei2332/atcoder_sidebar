@@ -2,6 +2,7 @@ import {API} from './API';
 import {ParsePage} from './ParsePage';
 import {ProblemsHTML} from './ProblemsHTML';
 import {Scheduler} from './Scheduler';
+import {TabSync} from './TabSync';
 import {SettingHTML} from './SettingHTML';
 import {Settings} from './Settings';
 import {Sidebar} from './Sidebar';
@@ -18,9 +19,12 @@ export class Core {
         Sidebar.init();
         this.renderStandings();
         GM_registerMenuCommand('AtCoder Sidebar 設定', () => SettingHTML.open());
-        this.scheduler = new Scheduler(async () => {
-            const raw = await API.json<RawStandings>('https://atcoder.jp/contests/' + encodeURIComponent(contestId) + '/standings/json');
-            Standings.update(raw);
+        const sync = new TabSync('acs:standings:v1:' + JSON.stringify([contestId, ParsePage.info.currentUser]));
+        this.scheduler = new Scheduler(sync, async timeout => {
+            const raw = await API.json<RawStandings>('https://atcoder.jp/contests/' + encodeURIComponent(contestId) + '/standings/json', timeout);
+            return Standings.process(raw);
+        }, data => {
+            Standings.apply(data);
             this.renderStandings();
         });
         this.scheduler.start();

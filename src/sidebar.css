@@ -203,6 +203,7 @@ body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {
 }
 
 .acs-rate-bar {
+    position: relative;
     display: flex;
     width: 100%;
     height: 10px;
@@ -213,6 +214,16 @@ body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {
 .acs-rate-bar > span {
     display: block;
     height: 100%;
+}
+
+.acs-rate-bar.is-low-sample > span:not(.acs-difficulty-marker) { opacity: 0.4; }
+.acs-difficulty-marker {
+    position: absolute;
+    top: 0;
+    width: 2px;
+    background: #111;
+    box-shadow: 0 0 0 1px white;
+    transform: translateX(-50%);
 }
 
 .acs-standings-table {

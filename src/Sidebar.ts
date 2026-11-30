@@ -1,7 +1,7 @@
 import css from './sidebar.css';
 import {createElement} from './dom';
 import {attachDock} from './dock';
-import {InstanceSettings} from './InstanceSettings';
+import {SidebarSession} from './SidebarSession';
 import {Settings} from './Settings';
 
 function contrastingText(rgb: string) {
@@ -22,12 +22,14 @@ export class Sidebar {
     private static panel = createElement('aside', {id: 'acs-sidebar'});
     private static toggle = createElement('button', {id: 'acs-sidebar-toggle', text: '順位表',
         attributes: {type: 'button', 'aria-label': 'AtCoder Sidebar を開閉'}});
-    static init() {
+    private static session: SidebarSession;
+    static init(session: SidebarSession) {
+        this.session = session;
         document.head.append(createElement('style', {text: css}));
         this.bar.append(this.clock);
         this.panel.append(this.bar, this.content);
         document.body.append(this.panel, this.toggle);
-        attachDock(this.toggle, this.panel, () => this.setOpen(!InstanceSettings.open));
+        attachDock(this.toggle, this.panel, () => session.setOpen(!session.open));
         const applySettings = () => {
             const style = document.documentElement.style;
             style.setProperty('--acs-panel-width', Settings.value.panelWidth + 'px');
@@ -39,7 +41,12 @@ export class Sidebar {
         };
         applySettings();
         Settings.events.addEventListener('changed', applySettings);
-        this.setOpen(false);
+        const applySession = () => {
+            this.setOpen(session.open);
+            this.select(session.page);
+        };
+        session.addEventListener('changed', applySession);
+        applySession();
         this.syncClock();
     }
     private static syncClock() {
@@ -52,18 +59,16 @@ export class Sidebar {
         sync();
         new MutationObserver(sync).observe(source, {subtree: true, childList: true, characterData: true});
     }
-    static setOpen(open: boolean) {
-        InstanceSettings.open = open;
+    private static setOpen(open: boolean) {
         this.panel.classList.toggle('is-open', open);
         this.toggle.classList.toggle('is-open', open);
         this.toggle.setAttribute('aria-expanded', String(open));
         this.toggle.title = open ? 'クリックで閉じる' : 'クリックで開く、ドラッグで位置を変更';
     }
-    static select(name: string) {
+    private static select(name: string) {
         const page = this.pages.get(name);
         if (!page) return;
-        InstanceSettings.page = name;
-        this.content.replaceChildren(page);
+        if (this.content.firstChild !== page) this.content.replaceChildren(page);
         for (const [label, button] of this.buttons) {
             button.classList.toggle('is-active', label === name);
             button.setAttribute('aria-selected', String(label === name));
@@ -73,11 +78,11 @@ export class Sidebar {
         if (!this.pages.has(name)) {
             const button = createElement('button', {className: 'acs-tab-button', text: name,
                 attributes: {type: 'button', 'aria-selected': 'false'}});
-            button.addEventListener('click', () => this.select(name));
+            button.addEventListener('click', () => this.session.select(name));
             this.bar.insertBefore(button, this.clock);
             this.buttons.set(name, button);
         }
         this.pages.set(name, element);
-        if (!InstanceSettings.page || InstanceSettings.page === name) this.select(name);
+        if (this.session.page === name) this.select(name);
     }
 }

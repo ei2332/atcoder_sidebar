@@ -1,6 +1,7 @@
 import {createElement, createMessage} from './dom';
 import {Standings} from './Standings';
 import {ParsePage} from './ParsePage';
+import {Settings} from './Settings';
 
 import {RATING_BANDS} from './ratingBands';
 
@@ -15,10 +16,10 @@ function countValuesBelow(sortedValues: readonly number[], target: number) {
     return upper;
 }
 
-function createRatingBar(ratings: readonly number[]) {
+function createRatingBar(ratings: readonly number[], predictedInner?: number) {
     const bar = createElement('div', {className: 'acs-rate-bar'});
     if (ratings.length < 100) {
-        bar.style.opacity = '0.4';
+        bar.classList.add('is-low-sample');
         bar.title = 'サンプル数が少ないため精度が低い可能性があります';
     }
 
@@ -36,6 +37,12 @@ function createRatingBar(ratings: readonly number[]) {
         segment.title = `${band.label}: ${Math.round(ratio * 100)}%`;
         bar.appendChild(segment);
     });
+    if (predictedInner !== undefined) {
+        const percentile = 100 * countValuesBelow(ratings, predictedInner) / ratings.length;
+        const marker = createElement('span', {className: 'acs-difficulty-marker', attributes: {'aria-hidden': 'true'}});
+        marker.style.left = Math.max(1, Math.min(99, percentile)) + '%';
+        bar.appendChild(marker);
+    }
     return bar;
 }
 
@@ -66,8 +73,10 @@ export class ProblemsHTML {
             row.insertCell().textContent = `n=${task.acCount}`;
             const ratingCell = row.insertCell();
             const ratings = task.ratings;
-            if (ratings.length > 0) ratingCell.appendChild(createRatingBar(ratings));
+            const prediction = Settings.value.showDifficulty ? task.prediction : null;
+            if (ratings.length > 0) ratingCell.appendChild(createRatingBar(ratings, prediction?.inner));
             else ratingCell.textContent = '-';
+            if (prediction) ratingCell.appendChild(createElement('div', {text: '推定難易度 ' + prediction.display}));
         });
         return table;
     }

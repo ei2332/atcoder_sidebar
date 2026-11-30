@@ -1,6 +1,6 @@
 import {Storage} from './Storage';
 const defaults = {panelWidth: 340, panelHeight: 340, updateInterval: 30, pendingUpdateInterval: 5};
-const initialConfig = {...defaults, accentColor: '#00a0e9', hidePageClock: true};
+const initialConfig = {...defaults, accentColor: '#00a0e9', hidePageClock: true, showDifficulty: true};
 export type Config = typeof initialConfig;
 function validColor(value: unknown): value is string {
     return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
@@ -25,6 +25,9 @@ export class Settings {
         const saved = Storage.getPersistent('config');
         const config = {...initialConfig};
         if (saved && typeof saved === 'object') {
+            if ('showDifficulty' in saved && typeof saved.showDifficulty === 'boolean') {
+                config.showDifficulty = saved.showDifficulty;
+            }
             if ('hidePageClock' in saved && typeof saved.hidePageClock === 'boolean') {
                 config.hidePageClock = saved.hidePageClock;
             }

@@ -1,9 +1,10 @@
 import {Storage} from './Storage';
 import {ParsePage} from './ParsePage';
+import {defaultInnerRating, predictDifficulty} from './difficulty';
 
-type Result = {Status?: number; Pending?: boolean; Count?: number; Score: number};
+type Result = {Status?: number; Pending?: boolean; Count?: number; Failure?: number; Score: number};
 type Row = {UserScreenName: string; UserIsDeleted?: boolean; Rank: number; Rating: number;
-    Competitions: number; TaskResults?: Record<string, Result>};
+    Competitions: number; OldRating?: number; TotalResult?: {Count?: number}; TaskResults?: Record<string, Result>};
 export type RawStandings = {TaskInfo: {TaskScreenName: string; Assignment: string}[];
     StandingsData: Row[]; Fixed?: boolean};
 type Status = 'ac' | 'pending' | 'wa' | 'none';
@@ -11,7 +12,8 @@ export type State = Readonly<{judging: boolean; fixed: boolean}>;
 type Task = Readonly<{name: string; assignment: string}>;
 export type Data = State & {
     readonly taskMeta: readonly Task[];
-    readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[]; readonly solvedByCurrentUser: boolean})[];
+    readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[];
+        readonly prediction: ReturnType<typeof predictDifficulty>; readonly solvedByCurrentUser: boolean})[];
     readonly standings: readonly Readonly<{user: string; rank: number; rating: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
 };
 
@@ -42,6 +44,16 @@ export class Standings {
         const {currentUser} = ParsePage.info;
         const users = favorites();
         const rows = raw.StandingsData;
+        const fallback = defaultInnerRating(ParsePage.info.contestId ?? '');
+        const useOld = raw.Fixed === true && rows.some(row => Number(row.OldRating) > 0);
+        const participants = rows.filter(row => !row.UserIsDeleted && row.TaskResults &&
+            (Number(row.TotalResult?.Count) > 0 || Object.values(row.TaskResults).some(r =>
+                r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending))));
+        const participantRatings = participants.map(row => {
+            const rating = Number(useOld ? row.OldRating : row.Rating);
+            return Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0
+                ? innerRating(rating, row.Competitions) : fallback;
+        });
         const me = rows.find(row => row.UserScreenName === currentUser);
         const taskMeta = raw.TaskInfo.map(task => ({name: task.TaskScreenName, assignment: task.Assignment}));
         const tasks = taskMeta.map(task => {
@@ -51,7 +63,9 @@ export class Standings {
             const ratings = maximum > 0 ? entries
                 .filter(row => row.Competitions > 0 && result(row).Score === maximum)
                 .map(row => innerRating(Math.max(1, row.Rating), row.Competitions)).sort((a, b) => a - b) : [];
+            const accepted = maximum > 0 ? entries.filter(row => result(row).Score === maximum).length : 0;
             return {...task, acCount: entries.filter(row => result(row).Status === 1).length, ratings,
+                prediction: predictDifficulty(participantRatings, accepted),
                 solvedByCurrentUser: me?.TaskResults?.[task.name]?.Status === 1};
         });
         const standings = rows.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => ({

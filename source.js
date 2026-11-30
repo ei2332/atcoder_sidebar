@@ -2,7 +2,7 @@
 // @name         AtCoder Sidebar
 // @name:ja      AtCoder サイドバー
 // @namespace    https://github.com/ei2332
-// @version      2.1.0
+// @version      2.2.0
 // @description  Displays favorite-user standings and problem statistics on AtCoder contest pages.
 // @description:ja AtCoderのコンテストページに、お気に入り順位表と問題統計を表示します。
 // @match        https://atcoder.jp/contests/*
@@ -101,6 +101,36 @@
     }
   };
 
+  // src/difficulty.ts
+  function defaultInnerRating(contestId) {
+    const match = /^(abc|arc|agc)(\d{3,})$/i.exec(contestId);
+    if (!match) return 800;
+    const number = Number(match[2]);
+    switch (match[1].toLowerCase()) {
+      case "abc":
+        return number >= 430 ? 1200 : 800;
+      case "arc":
+        return number >= 104 ? 1e3 : 1600;
+      default:
+        return number >= 34 ? 1200 : 1600;
+    }
+  }
+  function predictDifficulty(ratings, accepted) {
+    if (accepted <= 100 || accepted > ratings.length) return null;
+    let low = -1e4;
+    let high = 1e4;
+    if (accepted < ratings.length) {
+      while (high - low > 1) {
+        const mid = Math.floor((low + high) / 2);
+        const expected = ratings.reduce((sum, r) => sum + 1 / (1 + 6 ** ((mid - r) / 400)), 0);
+        if (expected < accepted) high = mid;
+        else low = mid;
+      }
+    }
+    const display = accepted === ratings.length ? 0 : Math.round(low >= 400 ? low : 400 * Math.exp(low / 400 - 1));
+    return { inner: low, display };
+  }
+
   // src/Standings.ts
   function favorites() {
     const users = /* @__PURE__ */ new Set();
@@ -133,6 +163,13 @@
       const { currentUser } = ParsePage.info;
       const users = favorites();
       const rows = raw.StandingsData;
+      const fallback = defaultInnerRating(ParsePage.info.contestId ?? "");
+      const useOld = raw.Fixed === true && rows.some((row) => Number(row.OldRating) > 0);
+      const participants = rows.filter((row) => !row.UserIsDeleted && row.TaskResults && (Number(row.TotalResult?.Count) > 0 || Object.values(row.TaskResults).some((r) => r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending))));
+      const participantRatings = participants.map((row) => {
+        const rating = Number(useOld ? row.OldRating : row.Rating);
+        return Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0 ? innerRating(rating, row.Competitions) : fallback;
+      });
       const me = rows.find((row) => row.UserScreenName === currentUser);
       const taskMeta = raw.TaskInfo.map((task) => ({ name: task.TaskScreenName, assignment: task.Assignment }));
       const tasks = taskMeta.map((task) => {
@@ -140,10 +177,12 @@
         const result = (row) => row.TaskResults[task.name];
         const maximum = entries.reduce((score, row) => Math.max(score, result(row).Score), 0);
         const ratings = maximum > 0 ? entries.filter((row) => row.Competitions > 0 && result(row).Score === maximum).map((row) => innerRating(Math.max(1, row.Rating), row.Competitions)).sort((a, b) => a - b) : [];
+        const accepted = maximum > 0 ? entries.filter((row) => result(row).Score === maximum).length : 0;
         return {
           ...task,
           acCount: entries.filter((row) => result(row).Status === 1).length,
           ratings,
+          prediction: predictDifficulty(participantRatings, accepted),
           solvedByCurrentUser: me?.TaskResults?.[task.name]?.Status === 1
         };
       });
@@ -165,6 +204,56 @@
       this.events.dispatchEvent(new CustomEvent("updated", { detail: { judging, fixed } }));
       if (judging !== (previous?.judging ?? false)) this.events.dispatchEvent(new Event(judging ? "judgeStart" : "judgeEnd"));
       if (fixed && !previous?.fixed) this.events.dispatchEvent(new Event("fixed"));
+    }
+  };
+
+  // src/Settings.ts
+  var defaults = { panelWidth: 340, panelHeight: 340, updateInterval: 30, pendingUpdateInterval: 5 };
+  var initialConfig = { ...defaults, accentColor: "#00a0e9", hidePageClock: true, showDifficulty: true };
+  function validColor(value) {
+    return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+  }
+  var keys = Object.keys(defaults);
+  function valid(value) {
+    return typeof value === "number" && Number.isFinite(value) && value > 0;
+  }
+  var Settings = class {
+    static events = new EventTarget();
+    static current = initialConfig;
+    static get value() {
+      return this.current;
+    }
+    static pollInterval(judging) {
+      const key2 = judging ? "pendingUpdateInterval" : "updateInterval";
+      const saved = Storage.getPersistent("config");
+      const seconds = saved?.[key2];
+      return 1e3 * (valid(seconds) ? seconds : this.current[key2]);
+    }
+    static init() {
+      const saved = Storage.getPersistent("config");
+      const config = { ...initialConfig };
+      if (saved && typeof saved === "object") {
+        if ("showDifficulty" in saved && typeof saved.showDifficulty === "boolean") {
+          config.showDifficulty = saved.showDifficulty;
+        }
+        if ("hidePageClock" in saved && typeof saved.hidePageClock === "boolean") {
+          config.hidePageClock = saved.hidePageClock;
+        }
+        for (const key2 of keys) {
+          const value = saved[key2];
+          if (valid(value)) config[key2] = value;
+        }
+        if ("accentColor" in saved && validColor(saved.accentColor)) config.accentColor = saved.accentColor;
+      }
+      this.current = Object.freeze(config);
+    }
+    static save(config) {
+      if (!keys.every((key2) => valid(config[key2]))) throw new Error("\u6B63\u306E\u6570\u5024\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
+      if (!validColor(config.accentColor)) throw new Error("\u6709\u52B9\u306ARGB\u8272\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044");
+      if (Object.keys(initialConfig).every((key2) => config[key2] === this.current[key2])) return;
+      Storage.setPersistent("config", config);
+      this.current = Object.freeze({ ...config });
+      this.events.dispatchEvent(new Event("changed"));
     }
   };
 
@@ -191,10 +280,10 @@
     }
     return upper;
   }
-  function createRatingBar(ratings) {
+  function createRatingBar(ratings, predictedInner) {
     const bar = createElement("div", { className: "acs-rate-bar" });
     if (ratings.length < 100) {
-      bar.style.opacity = "0.4";
+      bar.classList.add("is-low-sample");
       bar.title = "\u30B5\u30F3\u30D7\u30EB\u6570\u304C\u5C11\u306A\u3044\u305F\u3081\u7CBE\u5EA6\u304C\u4F4E\u3044\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059";
     }
     RATING_BANDS.forEach((band, index) => {
@@ -208,6 +297,12 @@
       segment.title = `${band.label}: ${Math.round(ratio * 100)}%`;
       bar.appendChild(segment);
     });
+    if (predictedInner !== void 0) {
+      const percentile = 100 * countValuesBelow(ratings, predictedInner) / ratings.length;
+      const marker = createElement("span", { className: "acs-difficulty-marker", attributes: { "aria-hidden": "true" } });
+      marker.style.left = Math.max(1, Math.min(99, percentile)) + "%";
+      bar.appendChild(marker);
+    }
     return bar;
   }
   var ProblemsHTML = class {
@@ -233,57 +328,12 @@
         row.insertCell().textContent = `n=${task.acCount}`;
         const ratingCell = row.insertCell();
         const ratings = task.ratings;
-        if (ratings.length > 0) ratingCell.appendChild(createRatingBar(ratings));
+        const prediction = Settings.value.showDifficulty ? task.prediction : null;
+        if (ratings.length > 0) ratingCell.appendChild(createRatingBar(ratings, prediction?.inner));
         else ratingCell.textContent = "-";
+        if (prediction) ratingCell.appendChild(createElement("div", { text: "\u63A8\u5B9A\u96E3\u6613\u5EA6 " + prediction.display }));
       });
       return table;
-    }
-  };
-
-  // src/Settings.ts
-  var defaults = { panelWidth: 340, panelHeight: 340, updateInterval: 30, pendingUpdateInterval: 5 };
-  var initialConfig = { ...defaults, accentColor: "#00a0e9", hidePageClock: true };
-  function validColor(value) {
-    return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
-  }
-  var keys = Object.keys(defaults);
-  function valid(value) {
-    return typeof value === "number" && Number.isFinite(value) && value > 0;
-  }
-  var Settings = class {
-    static events = new EventTarget();
-    static current = initialConfig;
-    static get value() {
-      return this.current;
-    }
-    static pollInterval(judging) {
-      const key2 = judging ? "pendingUpdateInterval" : "updateInterval";
-      const saved = Storage.getPersistent("config");
-      const seconds = saved?.[key2];
-      return 1e3 * (valid(seconds) ? seconds : this.current[key2]);
-    }
-    static init() {
-      const saved = Storage.getPersistent("config");
-      const config = { ...initialConfig };
-      if (saved && typeof saved === "object") {
-        if ("hidePageClock" in saved && typeof saved.hidePageClock === "boolean") {
-          config.hidePageClock = saved.hidePageClock;
-        }
-        for (const key2 of keys) {
-          const value = saved[key2];
-          if (valid(value)) config[key2] = value;
-        }
-        if ("accentColor" in saved && validColor(saved.accentColor)) config.accentColor = saved.accentColor;
-      }
-      this.current = Object.freeze(config);
-    }
-    static save(config) {
-      if (!keys.every((key2) => valid(config[key2]))) throw new Error("\u6B63\u306E\u6570\u5024\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044");
-      if (!validColor(config.accentColor)) throw new Error("\u6709\u52B9\u306ARGB\u8272\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044");
-      if (Object.keys(initialConfig).every((key2) => config[key2] === this.current[key2])) return;
-      Storage.setPersistent("config", config);
-      this.current = Object.freeze({ ...config });
-      this.events.dispatchEvent(new Event("changed"));
     }
   };
 
@@ -494,6 +544,13 @@
         document.createTextNode(" \u30B5\u30A4\u30C9\u30D0\u30FC\u3092\u958B\u3044\u3066\u3044\u308B\u9593\u306F AtCoder \u672C\u4F53\u306E\u6642\u8A08\u3092\u96A0\u3059")
       ]);
       form.append(createElement("div", { className: "acs-settings-row" }, [clockLabel]));
+      const showDifficulty = createElement("input", { attributes: { type: "checkbox" } });
+      showDifficulty.checked = Settings.value.showDifficulty;
+      form.append(createElement("fieldset", { className: "acs-settings-row" }, [
+        createElement("legend", { text: "\u4E88\u6E2C\u6A5F\u80FD" }),
+        createElement("label", {}, [showDifficulty, document.createTextNode(" \u554F\u984C\u306E\u63A8\u5B9A\u96E3\u6613\u5EA6\u3092\u8868\u793A")]),
+        createElement("small", { text: "\u203B \u4E88\u6E2C\u5024\u306F\u76EE\u5B89\u3067\u3059\u3002\u6B63\u78BA\u6027\u306F\u4FDD\u8A3C\u3055\u308C\u307E\u305B\u3093\u3002" })
+      ]));
       const message = createElement("output", { attributes: { "aria-live": "polite" } });
       const cancel = createElement("button", {
         className: "acs-settings-cancel",
@@ -512,7 +569,8 @@
         const config = {
           ...Settings.value,
           hidePageClock: hideClock.checked,
-          accentColor: accent.value
+          accentColor: accent.value,
+          showDifficulty: showDifficulty.checked
         };
         for (const [key2, input] of inputs) config[key2] = input.valueAsNumber;
         try {
@@ -530,7 +588,7 @@
   };
 
   // src/sidebar.css
-  var sidebar_default = 'body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {\n    display: none !important;\n}\n\n:root {\n    --acs-bg: #fff;\n    --acs-ink: #333;\n    --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));\n    --acs-panel-width: 340px;\n    --acs-panel-height: 340px;\n    --acs-drawer-width: min(var(--acs-panel-width), calc(100vw - 44px));\n    --acs-drawer-height: min(var(--acs-panel-height), calc(100vh - 44px));\n}\n\n#acs-sidebar {\n    position: fixed;\n    z-index: 9998;\n    display: flex;\n    flex-direction: column;\n    box-sizing: border-box;\n    color: var(--acs-ink);\n    width: var(--acs-drawer-width);\n    height: var(--acs-drawer-height);\n    overflow: hidden;\n    background: var(--acs-bg);\n    border: 1px solid #ccc;\n    border-radius: var(--acs-corners);\n    box-shadow: -2px -2px 12px rgba(0, 0, 0, 0.15);\n    transform: translate(var(--acs-slide-x, 0), var(--acs-slide-y, 0));\n    visibility: hidden;\n    transition: transform 0.3s ease, visibility 0s 0.3s;\n}\n\n#acs-sidebar.is-open {\n    transform: none;\n    visibility: visible;\n    transition-delay: 0s;\n}\n\n#acs-sidebar-toggle {\n    position: fixed;\n    z-index: 9999;\n    width: max-content;\n    height: max-content;\n    white-space: nowrap;\n    padding: 12px 6px;\n    color: var(--acs-accent-ink);\n    font-size: 13px;\n    writing-mode: vertical-rl;\n    cursor: grab;\n    touch-action: none;\n    user-select: none;\n    background: var(--acs-accent);\n    border: 0;\n    border-radius: var(--acs-corners);\n    transition: transform 0.3s ease;\n}\n\n#acs-sidebar[data-edge="left"], #acs-sidebar-toggle[data-edge="left"] {\n    left: 0;\n    --acs-corners: 0 5px 5px 0;\n    --acs-slide-x: -100%;\n    --acs-open-x: var(--acs-drawer-width);\n}\n#acs-sidebar[data-edge="right"], #acs-sidebar-toggle[data-edge="right"] {\n    right: 0;\n    --acs-corners: 5px 0 0 5px;\n    --acs-slide-x: 100%;\n    --acs-open-x: calc(-1 * var(--acs-drawer-width));\n}\n#acs-sidebar[data-edge="left"], #acs-sidebar[data-edge="right"],\n#acs-sidebar-toggle[data-edge="left"], #acs-sidebar-toggle[data-edge="right"] {\n    top: var(--acs-along);\n    translate: 0 var(--acs-offset);\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar-toggle[data-edge="top"] {\n    top: 0;\n    --acs-corners: 0 0 5px 5px;\n    --acs-slide-y: -100%;\n    --acs-open-y: var(--acs-drawer-height);\n}\n#acs-sidebar[data-edge="bottom"], #acs-sidebar-toggle[data-edge="bottom"] {\n    bottom: 0;\n    --acs-corners: 5px 5px 0 0;\n    --acs-slide-y: 100%;\n    --acs-open-y: calc(-1 * var(--acs-drawer-height));\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar[data-edge="bottom"],\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    left: var(--acs-along);\n    translate: var(--acs-offset) 0;\n}\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    writing-mode: horizontal-tb;\n    padding: 6px 12px;\n}\n#acs-sidebar-toggle.is-open {\n    cursor: pointer;\n    transform: translate(var(--acs-open-x, 0), var(--acs-open-y, 0));\n}\n#acs-sidebar-toggle.is-dragging {\n    inset: var(--acs-drag-y) auto auto var(--acs-drag-x);\n    transition: none;\n    transform: none;\n    translate: none;\n    cursor: grabbing;\n}\n\n#acs-tab-bar {\n    display: flex;\n    flex-shrink: 0;\n    align-items: center;\n    min-width: 0;\n    overflow-x: auto;\n    background: var(--acs-surface);\n    border-bottom: 2px solid var(--acs-accent);\n}\n\n.acs-tab-button {\n    flex: 0 0 auto;\n    padding: 6px 14px;\n    margin-bottom: -2px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    white-space: nowrap;\n    cursor: pointer;\n    background: none;\n    border: 0;\n    border-bottom: 2px solid transparent;\n}\n\n.acs-tab-button.is-active {\n    color: var(--acs-accent-ink);\n    background: var(--acs-accent);\n    border-bottom-color: var(--acs-accent);\n}\n\n#acs-clock {\n    flex: 0 0 auto;\n    padding: 0 10px;\n    margin-left: auto;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    font-variant-numeric: tabular-nums;\n    white-space: nowrap;\n}\n\n.acs-panel-content {\n    display: none;\n    flex: 1;\n    min-height: 0;\n    padding: 0 8px 8px;\n    overflow: auto;\n}\n\n.acs-panel-content.is-active {\n    display: block;\n}\n\n.acs-message {\n    padding: 16px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    text-align: center;\n}\n\n.acs-problems-table {\n    width: 100%;\n    font-size: 11px;\n    table-layout: fixed;\n    border-collapse: collapse;\n}\n\n.acs-problems-table th {\n    padding: 3px 4px;\n    font-size: 10px;\n    text-align: center;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-problems-table th:nth-child(1) { width: 36px; }\n.acs-problems-table th:nth-child(2) { width: 54px; }\n.acs-problems-table th:nth-child(3) { width: auto; }\n\n.acs-problems-table td {\n    padding: 3px 4px;\n    text-align: center;\n    vertical-align: middle;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-problem-label a {\n    color: inherit;\n    font-weight: bold;\n    text-decoration: underline var(--acs-accent) 2px;\n}\n\n.acs-problem-label a:hover {\n    text-decoration: underline;\n}\n\n.acs-rate-bar {\n    display: flex;\n    width: 100%;\n    height: 10px;\n    overflow: hidden;\n    border-radius: 2px;\n}\n\n.acs-rate-bar > span {\n    display: block;\n    height: 100%;\n}\n\n.acs-standings-table {\n    font-size: 12px;\n    white-space: nowrap;\n    border-spacing: 0;\n    border-collapse: separate;\n}\n\n.acs-standings-table th,\n.acs-standings-table td {\n    padding: 4px 5px;\n    text-align: center;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-standings-table thead th {\n    position: sticky;\n    top: 0;\n    z-index: 2;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-sticky {\n    position: sticky;\n    z-index: 1;\n    background: var(--acs-bg);\n}\n\n.acs-sticky-rank { left: 0; }\n.acs-sticky-user { left: 30px; }\n\nthead .acs-sticky {\n    z-index: 3;\n    background: var(--acs-surface);\n}\n\n.acs-user {\n    width: 90px;\n    max-width: 90px;\n    overflow: hidden;\n    text-align: left !important;\n    text-overflow: ellipsis;\n}\n\n.acs-status-ac { color: #009900; font-weight: bold; }\n.acs-status-wa { color: #cc0000; }\n\n.acs-current-user td, .acs-solved-problem td { color: #222; }\n.acs-current-user td { background: #fff176 !important; }\n.acs-solved-problem td { background: #81c784 !important; }\n\n#acs-settings-dialog {\n    width: 300px;\n    max-width: calc(100vw - 32px);\n    border: 0;\n    margin: auto;\n    padding: 20px;\n    background: #fff;\n    border-radius: 8px;\n    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);\n}\n\n#acs-settings-dialog::backdrop {\n    background: rgba(0, 0, 0, 0.5);\n}\n\n#acs-settings-dialog h3 {\n    margin-top: 0;\n    font-size: 16px;\n}\n\n.acs-settings-row { margin-bottom: 12px; }\n\n.acs-settings-row label {\n    display: block;\n    margin-bottom: 4px;\n    color: #333;\n    font-size: 12px;\n    text-align: left;\n}\n\n.acs-settings-row input[type="number"] {\n    box-sizing: border-box;\n    width: 100%;\n    padding: 4px;\n    border: 1px solid #ccc;\n    border-radius: 4px;\n}\n\n.acs-settings-actions {\n    display: flex;\n    gap: 10px;\n    justify-content: flex-end;\n    margin-top: 20px;\n}\n\n.acs-settings-actions button {\n    padding: 6px 12px;\n    font-size: 12px;\n    cursor: pointer;\n    border-radius: 4px;\n}\n\n.acs-settings-cancel {\n    color: #333;\n    background: #eee;\n    border: 1px solid #ccc;\n}\n\n.acs-settings-save {\n    color: #fff;\n    background: #00a0e9;\n    border: 0;\n}\n';
+  var sidebar_default = 'body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {\n    display: none !important;\n}\n\n:root {\n    --acs-bg: #fff;\n    --acs-ink: #333;\n    --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));\n    --acs-panel-width: 340px;\n    --acs-panel-height: 340px;\n    --acs-drawer-width: min(var(--acs-panel-width), calc(100vw - 44px));\n    --acs-drawer-height: min(var(--acs-panel-height), calc(100vh - 44px));\n}\n\n#acs-sidebar {\n    position: fixed;\n    z-index: 9998;\n    display: flex;\n    flex-direction: column;\n    box-sizing: border-box;\n    color: var(--acs-ink);\n    width: var(--acs-drawer-width);\n    height: var(--acs-drawer-height);\n    overflow: hidden;\n    background: var(--acs-bg);\n    border: 1px solid #ccc;\n    border-radius: var(--acs-corners);\n    box-shadow: -2px -2px 12px rgba(0, 0, 0, 0.15);\n    transform: translate(var(--acs-slide-x, 0), var(--acs-slide-y, 0));\n    visibility: hidden;\n    transition: transform 0.3s ease, visibility 0s 0.3s;\n}\n\n#acs-sidebar.is-open {\n    transform: none;\n    visibility: visible;\n    transition-delay: 0s;\n}\n\n#acs-sidebar-toggle {\n    position: fixed;\n    z-index: 9999;\n    width: max-content;\n    height: max-content;\n    white-space: nowrap;\n    padding: 12px 6px;\n    color: var(--acs-accent-ink);\n    font-size: 13px;\n    writing-mode: vertical-rl;\n    cursor: grab;\n    touch-action: none;\n    user-select: none;\n    background: var(--acs-accent);\n    border: 0;\n    border-radius: var(--acs-corners);\n    transition: transform 0.3s ease;\n}\n\n#acs-sidebar[data-edge="left"], #acs-sidebar-toggle[data-edge="left"] {\n    left: 0;\n    --acs-corners: 0 5px 5px 0;\n    --acs-slide-x: -100%;\n    --acs-open-x: var(--acs-drawer-width);\n}\n#acs-sidebar[data-edge="right"], #acs-sidebar-toggle[data-edge="right"] {\n    right: 0;\n    --acs-corners: 5px 0 0 5px;\n    --acs-slide-x: 100%;\n    --acs-open-x: calc(-1 * var(--acs-drawer-width));\n}\n#acs-sidebar[data-edge="left"], #acs-sidebar[data-edge="right"],\n#acs-sidebar-toggle[data-edge="left"], #acs-sidebar-toggle[data-edge="right"] {\n    top: var(--acs-along);\n    translate: 0 var(--acs-offset);\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar-toggle[data-edge="top"] {\n    top: 0;\n    --acs-corners: 0 0 5px 5px;\n    --acs-slide-y: -100%;\n    --acs-open-y: var(--acs-drawer-height);\n}\n#acs-sidebar[data-edge="bottom"], #acs-sidebar-toggle[data-edge="bottom"] {\n    bottom: 0;\n    --acs-corners: 5px 5px 0 0;\n    --acs-slide-y: 100%;\n    --acs-open-y: calc(-1 * var(--acs-drawer-height));\n}\n#acs-sidebar[data-edge="top"], #acs-sidebar[data-edge="bottom"],\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    left: var(--acs-along);\n    translate: var(--acs-offset) 0;\n}\n#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {\n    writing-mode: horizontal-tb;\n    padding: 6px 12px;\n}\n#acs-sidebar-toggle.is-open {\n    cursor: pointer;\n    transform: translate(var(--acs-open-x, 0), var(--acs-open-y, 0));\n}\n#acs-sidebar-toggle.is-dragging {\n    inset: var(--acs-drag-y) auto auto var(--acs-drag-x);\n    transition: none;\n    transform: none;\n    translate: none;\n    cursor: grabbing;\n}\n\n#acs-tab-bar {\n    display: flex;\n    flex-shrink: 0;\n    align-items: center;\n    min-width: 0;\n    overflow-x: auto;\n    background: var(--acs-surface);\n    border-bottom: 2px solid var(--acs-accent);\n}\n\n.acs-tab-button {\n    flex: 0 0 auto;\n    padding: 6px 14px;\n    margin-bottom: -2px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    white-space: nowrap;\n    cursor: pointer;\n    background: none;\n    border: 0;\n    border-bottom: 2px solid transparent;\n}\n\n.acs-tab-button.is-active {\n    color: var(--acs-accent-ink);\n    background: var(--acs-accent);\n    border-bottom-color: var(--acs-accent);\n}\n\n#acs-clock {\n    flex: 0 0 auto;\n    padding: 0 10px;\n    margin-left: auto;\n    color: var(--acs-ink);\n    font-size: 12px;\n    font-weight: bold;\n    font-variant-numeric: tabular-nums;\n    white-space: nowrap;\n}\n\n.acs-panel-content {\n    display: none;\n    flex: 1;\n    min-height: 0;\n    padding: 0 8px 8px;\n    overflow: auto;\n}\n\n.acs-panel-content.is-active {\n    display: block;\n}\n\n.acs-message {\n    padding: 16px;\n    color: var(--acs-ink);\n    font-size: 12px;\n    text-align: center;\n}\n\n.acs-problems-table {\n    width: 100%;\n    font-size: 11px;\n    table-layout: fixed;\n    border-collapse: collapse;\n}\n\n.acs-problems-table th {\n    padding: 3px 4px;\n    font-size: 10px;\n    text-align: center;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-problems-table th:nth-child(1) { width: 36px; }\n.acs-problems-table th:nth-child(2) { width: 54px; }\n.acs-problems-table th:nth-child(3) { width: auto; }\n\n.acs-problems-table td {\n    padding: 3px 4px;\n    text-align: center;\n    vertical-align: middle;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-problem-label a {\n    color: inherit;\n    font-weight: bold;\n    text-decoration: underline var(--acs-accent) 2px;\n}\n\n.acs-problem-label a:hover {\n    text-decoration: underline;\n}\n\n.acs-rate-bar {\n    position: relative;\n    display: flex;\n    width: 100%;\n    height: 10px;\n    overflow: hidden;\n    border-radius: 2px;\n}\n\n.acs-rate-bar > span {\n    display: block;\n    height: 100%;\n}\n\n.acs-rate-bar.is-low-sample > span:not(.acs-difficulty-marker) { opacity: 0.4; }\n.acs-difficulty-marker {\n    position: absolute;\n    top: 0;\n    width: 2px;\n    background: #111;\n    box-shadow: 0 0 0 1px white;\n    transform: translateX(-50%);\n}\n\n.acs-standings-table {\n    font-size: 12px;\n    white-space: nowrap;\n    border-spacing: 0;\n    border-collapse: separate;\n}\n\n.acs-standings-table th,\n.acs-standings-table td {\n    padding: 4px 5px;\n    text-align: center;\n    border-bottom: 1px solid #eee;\n}\n\n.acs-standings-table thead th {\n    position: sticky;\n    top: 0;\n    z-index: 2;\n    background: var(--acs-surface);\n    border-bottom: 2px solid #ccc;\n}\n\n.acs-sticky {\n    position: sticky;\n    z-index: 1;\n    background: var(--acs-bg);\n}\n\n.acs-sticky-rank { left: 0; }\n.acs-sticky-user { left: 30px; }\n\nthead .acs-sticky {\n    z-index: 3;\n    background: var(--acs-surface);\n}\n\n.acs-user {\n    width: 90px;\n    max-width: 90px;\n    overflow: hidden;\n    text-align: left !important;\n    text-overflow: ellipsis;\n}\n\n.acs-status-ac { color: #009900; font-weight: bold; }\n.acs-status-wa { color: #cc0000; }\n\n.acs-current-user td, .acs-solved-problem td { color: #222; }\n.acs-current-user td { background: #fff176 !important; }\n.acs-solved-problem td { background: #81c784 !important; }\n\n#acs-settings-dialog {\n    width: 300px;\n    max-width: calc(100vw - 32px);\n    border: 0;\n    margin: auto;\n    padding: 20px;\n    background: #fff;\n    border-radius: 8px;\n    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);\n}\n\n#acs-settings-dialog::backdrop {\n    background: rgba(0, 0, 0, 0.5);\n}\n\n#acs-settings-dialog h3 {\n    margin-top: 0;\n    font-size: 16px;\n}\n\n.acs-settings-row { margin-bottom: 12px; }\n\n.acs-settings-row label {\n    display: block;\n    margin-bottom: 4px;\n    color: #333;\n    font-size: 12px;\n    text-align: left;\n}\n\n.acs-settings-row input[type="number"] {\n    box-sizing: border-box;\n    width: 100%;\n    padding: 4px;\n    border: 1px solid #ccc;\n    border-radius: 4px;\n}\n\n.acs-settings-actions {\n    display: flex;\n    gap: 10px;\n    justify-content: flex-end;\n    margin-top: 20px;\n}\n\n.acs-settings-actions button {\n    padding: 6px 12px;\n    font-size: 12px;\n    cursor: pointer;\n    border-radius: 4px;\n}\n\n.acs-settings-cancel {\n    color: #333;\n    background: #eee;\n    border: 1px solid #ccc;\n}\n\n.acs-settings-save {\n    color: #fff;\n    background: #00a0e9;\n    border: 0;\n}\n';
 
   // src/dock.ts
   var edges = ["right", "left", "bottom", "top"];
@@ -618,22 +676,6 @@
     });
   }
 
-  // src/InstanceSettings.ts
-  var InstanceSettings = class {
-    static get open() {
-      return Storage.get("open") ?? false;
-    }
-    static set open(value) {
-      Storage.set("open", value);
-    }
-    static get page() {
-      return Storage.get("page");
-    }
-    static set page(value) {
-      Storage.set("page", value);
-    }
-  };
-
   // src/Sidebar.ts
   function contrastingText(rgb) {
     const linear = (start) => {
@@ -655,12 +697,14 @@
       text: "\u9806\u4F4D\u8868",
       attributes: { type: "button", "aria-label": "AtCoder Sidebar \u3092\u958B\u9589" }
     });
-    static init() {
+    static session;
+    static init(session) {
+      this.session = session;
       document.head.append(createElement("style", { text: sidebar_default }));
       this.bar.append(this.clock);
       this.panel.append(this.bar, this.content);
       document.body.append(this.panel, this.toggle);
-      attachDock(this.toggle, this.panel, () => this.setOpen(!InstanceSettings.open));
+      attachDock(this.toggle, this.panel, () => session.setOpen(!session.open));
       const applySettings = () => {
         const style = document.documentElement.style;
         style.setProperty("--acs-panel-width", Settings.value.panelWidth + "px");
@@ -672,7 +716,12 @@
       };
       applySettings();
       Settings.events.addEventListener("changed", applySettings);
-      this.setOpen(false);
+      const applySession = () => {
+        this.setOpen(session.open);
+        this.select(session.page);
+      };
+      session.addEventListener("changed", applySession);
+      applySession();
       this.syncClock();
     }
     static syncClock() {
@@ -688,7 +737,6 @@
       new MutationObserver(sync).observe(source, { subtree: true, childList: true, characterData: true });
     }
     static setOpen(open) {
-      InstanceSettings.open = open;
       this.panel.classList.toggle("is-open", open);
       this.toggle.classList.toggle("is-open", open);
       this.toggle.setAttribute("aria-expanded", String(open));
@@ -697,8 +745,7 @@
     static select(name) {
       const page = this.pages.get(name);
       if (!page) return;
-      InstanceSettings.page = name;
-      this.content.replaceChildren(page);
+      if (this.content.firstChild !== page) this.content.replaceChildren(page);
       for (const [label, button] of this.buttons) {
         button.classList.toggle("is-active", label === name);
         button.setAttribute("aria-selected", String(label === name));
@@ -711,12 +758,100 @@
           text: name,
           attributes: { type: "button", "aria-selected": "false" }
         });
-        button.addEventListener("click", () => this.select(name));
+        button.addEventListener("click", () => this.session.select(name));
         this.bar.insertBefore(button, this.clock);
         this.buttons.set(name, button);
       }
       this.pages.set(name, element);
-      if (!InstanceSettings.page || InstanceSettings.page === name) this.select(name);
+      if (this.session.page === name) this.select(name);
+    }
+  };
+
+  // src/SidebarSession.ts
+  var sessionKey = "acs:sidebar-session:v1";
+  function newer(candidate, current) {
+    if (!candidate || typeof candidate !== "object") return false;
+    const field = candidate;
+    return typeof field.value === typeof current.value && typeof field.writer === "string" && typeof field.time === "number" && Number.isSafeInteger(field.time) && (field.time > current.time || field.time === current.time && field.writer > current.writer);
+  }
+  var SidebarSession = class extends EventTarget {
+    fields = {
+      open: { value: false, time: 0, writer: "" },
+      page: { value: "\u9806\u4F4D\u8868", time: 0, writer: "" }
+    };
+    writer = crypto.randomUUID();
+    channel;
+    scope;
+    constructor(contest, user) {
+      super();
+      this.scope = JSON.stringify([contest, user]);
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(sessionKey) ?? "null");
+        if (saved?.scope === this.scope) this.merge(saved.fields);
+      } catch {
+      }
+      this.save();
+      this.connect();
+      window.addEventListener("pagehide", () => {
+        this.channel?.close();
+        this.channel = void 0;
+      });
+      window.addEventListener("pageshow", () => {
+        if (!this.channel) this.connect();
+      });
+      document.addEventListener("resume", () => this.requestState());
+    }
+    get open() {
+      return this.fields.open.value;
+    }
+    get page() {
+      return this.fields.page.value;
+    }
+    setOpen(value) {
+      this.change("open", value);
+    }
+    select(value) {
+      this.change("page", value);
+    }
+    connect() {
+      this.channel = new BroadcastChannel(sessionKey + ":" + this.scope);
+      this.channel.onmessage = ({ data }) => {
+        if (data?.type !== "hello" && data?.type !== "state") return;
+        this.merge(data.fields);
+        if (data.type === "hello") this.channel?.postMessage({ type: "state", fields: this.fields });
+      };
+      this.requestState();
+    }
+    requestState() {
+      this.channel?.postMessage({ type: "hello", fields: this.fields });
+    }
+    change(key2, value) {
+      const time = Math.max(Date.now(), this.fields[key2].time + 1);
+      const fields = { [key2]: { value, time, writer: this.writer } };
+      this.merge(fields);
+      this.channel?.postMessage({ type: "state", fields });
+    }
+    merge(fields) {
+      if (!fields || typeof fields !== "object") return;
+      let changed = false;
+      if (newer(fields.open, this.fields.open)) {
+        this.fields.open = fields.open;
+        changed = true;
+      }
+      if (newer(fields.page, this.fields.page) && ["\u9806\u4F4D\u8868", "\u96E3\u6613\u5EA6"].includes(fields.page.value)) {
+        this.fields.page = fields.page;
+        changed = true;
+      }
+      if (changed) {
+        this.save();
+        this.dispatchEvent(new Event("changed"));
+      }
+    }
+    save() {
+      try {
+        sessionStorage.setItem(sessionKey, JSON.stringify({ scope: this.scope, fields: this.fields }));
+      } catch {
+      }
     }
   };
 
@@ -787,10 +922,11 @@
       const { contestId } = ParsePage.info;
       if (!contestId || this.scheduler) return;
       Settings.init();
-      Sidebar.init();
+      Sidebar.init(new SidebarSession(contestId, ParsePage.info.currentUser));
       this.renderStandings();
       GM_registerMenuCommand("AtCoder Sidebar \u8A2D\u5B9A", () => SettingHTML.open());
-      const sync = new TabSync("acs:standings:v1:" + JSON.stringify([contestId, ParsePage.info.currentUser]));
+      Settings.events.addEventListener("changed", () => Sidebar.updatePage("\u96E3\u6613\u5EA6", ProblemsHTML.render()));
+      const sync = new TabSync("acs:standings:v2:" + JSON.stringify([contestId, ParsePage.info.currentUser]));
       this.scheduler = new Scheduler(sync, async (timeout) => {
         const raw = await API.json("https://atcoder.jp/contests/" + encodeURIComponent(contestId) + "/standings/json", timeout);
         return Standings.process(raw);

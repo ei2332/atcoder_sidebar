@@ -31,6 +31,13 @@ export class SettingHTML {
         const clockLabel = createElement('label', {}, [hideClock,
             document.createTextNode(' サイドバーを開いている間は AtCoder 本体の時計を隠す')]);
         form.append(createElement('div', {className: 'acs-settings-row'}, [clockLabel]));
+        const showDifficulty = createElement('input', {attributes: {type: 'checkbox'}});
+        showDifficulty.checked = Settings.value.showDifficulty;
+        form.append(createElement('fieldset', {className: 'acs-settings-row'}, [
+            createElement('legend', {text: '予測機能'}),
+            createElement('label', {}, [showDifficulty, document.createTextNode(' 問題の推定難易度を表示')]),
+            createElement('small', {text: '※ 予測値は目安です。正確性は保証されません。'}),
+        ]));
         const message = createElement('output', {attributes: {'aria-live': 'polite'}});
         const cancel = createElement('button', {className: 'acs-settings-cancel', text: 'キャンセル',
             attributes: {type: 'button'}});
@@ -41,7 +48,7 @@ export class SettingHTML {
         form.addEventListener('submit', event => {
             event.preventDefault();
             const config: Config = {...Settings.value, hidePageClock: hideClock.checked,
-                accentColor: accent.value};
+                accentColor: accent.value, showDifficulty: showDifficulty.checked};
             for (const [key, input] of inputs) config[key] = input.valueAsNumber;
             try {
                 Settings.save(config);

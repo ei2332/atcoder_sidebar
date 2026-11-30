@@ -1,74 +1,49 @@
-> [!NOTE]
-> このプロジェクトはもうすぐ移行されます
-> それに伴い内容やURLの変更が発生する可能性があります
-
 # AtCoder Sidebar
 
-AtCoder のコンテストページに、折りたたみ式のサイドバーを追加する
-Tampermonkey 用ユーザースクリプトです。
-
-## 主な機能
-
-- お気に入りユーザーと自分の順位・提出状況を一覧表示
-- 問題ごとの AC 数と、AC した参加者の推定内部レート分布を表示
-- 自分の WA セルから、その問題の最新提出を確認
-- サーバー時刻をサイドバー内に表示
-- 表示状態と取得結果をタブ間で共有
+AtCoder のコンテストページに折りたたみ式のサイドバーを追加する、Chrome + Tampermonkey 用ユーザースクリプトです。
 
 ## インストール
 
-1. ブラウザーに [Tampermonkey](https://www.tampermonkey.net/) をインストールします。
-2. [AtCoder Sidebar をインストール](https://gist.github.com/ei2332/0fc4cd748b9dc86341c07a434cbfb033/raw/atcoder-sidebar.user.js) を開き、Tampermonkey の確認画面でインストールします。
-3. AtCoder にログインし、コンテストページを開きます。
+[Tampermonkey](https://www.tampermonkey.net/) を導入し、[配布中のユーザースクリプト](https://gist.github.com/ei2332/0fc4cd748b9dc86341c07a434cbfb033/raw/atcoder-sidebar.user.js) を開いてインストールします。配布先のバージョンは Gist の更新時点によります。このチェックアウトの v2 を使うには、下記のビルド結果を Tampermonkey のスクリプトエディターに貼り付けて保存してください。
 
-画面右下の「順位表」ボタンでサイドバーを開閉できます。順位表には、AtCoder
-上でお気に入りに登録され、ブラウザーの `localStorage["fav"]` に保存されている
-ユーザーと、ログイン中の自分が表示されます。
+## 使い方
 
-## 設定
+コンテストページ右下の「順位表」で開閉します。「順位表」タブには自分と AtCoder のお気に入りユーザーの順位・提出状況、「難易度」タブには問題別の AC 人数と推定内部レートの分布を表示します。問題ラベルから問題ページを開けます。サイドバーには AtCoder のサーバー時刻も表示します。
 
-Tampermonkey のメニューから「AtCoder Sidebar 設定」を開くと、次の項目を変更できます。
+「設定」タブは Tampermonkey の「AtCoder Sidebar 設定」メニューからも開けます。パネルの幅・高さ（初期値は各 340 px）と、通常時・自分のジャッジ中の更新間隔（各 30 秒・5 秒）を変更できます。「保存」でこのページに反映します。
 
-- パネルの幅と高さ
-- 通常時の更新間隔（初期値 30 秒）
-- 自分の提出がジャッジ中の場合の更新間隔（初期値 5 秒）
+表示中の各ページが独立して順位表を取得します。通信失敗後は 10 秒で再試行し、順位表が確定すると取得を終了します。非表示中は次の取得を休止します。
 
-取得に失敗した場合は 10 秒後に再試行します。表示中のタブだけが更新を行い、
-コンテスト終了後は自動更新を停止します。
+## v1 からの変更
 
-## データと権限
+- 共通設定を AtCoder オリジンの `localStorage["acs:config"]` に保存します。旧 GM ストレージの設定は移行されず、初回は既定値になります。お気に入りは AtCoder の `fav` を読み取ります。
+- 加工済み順位表・開閉状態・選択タブはページ内のメモリーに置きます。再読み込みでリセットされます。共有キャッシュとタブ間同期は廃止しました。
+- WA の表示は残り、最新提出へ移動するクリック操作は廃止しました。
+- 旧外部パネル登録 API (`window.AtCoderSidebar.registerPanel` 等) は廃止しました。旧パネルが参照できた生の順位表と提出遷移アクションも v2 の公開状態から除きました。
 
-スクリプトは AtCoder の順位表 JSON を取得し、表示に必要な情報を Tampermonkey の
-ストレージへ一時保存します。キャッシュの保持期間は 30 分です。AtCoder 以外の
-サービスへデータを送信することはありません。
+## 開発
 
-| 権限 | 用途 |
-| --- | --- |
-| `GM_xmlhttpRequest` | AtCoder の順位表 JSON の取得 |
-| `GM_getValue` / `GM_setValue` | 設定・表示状態・キャッシュの保存 |
-| `GM_registerMenuCommand` | 設定画面を開くメニューの追加 |
+Node.js と npm を用意し、リポジトリのルートで実行します。
 
-## 開発者向け
-
-実装は `Base -> Config -> Storage -> API -> Process -> UI -> ACS` の順に継承され、
-`window.ACS` として公開されます。他のユーザースクリプトから `@require` で読み込み、
-継承して拡張できます。
-
-```javascript
-class MyACS extends window.ACS {
-    // 必要な処理をオーバーライド
-}
-
-new MyACS().ACSinit();
+```sh
+npm ci
+npm run typecheck
+npm run build
 ```
 
-ライブラリとしてだけ読み込む場合は、呼び出し元のメタデータに
-`@script_id ACS_CORE` を含めないでください。単体インストール時はこの識別子を使って
-自動初期化します。
+編集元は `src/` です。ビルドすると、Tampermonkey メタデータ付きの単一ファイル `dist/atcoder-sidebar.user.js` を生成し、従来の配布用パス `source.js` にも同じ内容を書き出します。ビルド成果物を手編集すると次のビルドで上書きされます。Gist の更新は別の配布作業です。
+
+| モジュール | 責務 |
+| --- | --- |
+| Core / ParsePage | 初期化・更新順序の制御 / コンテスト ID とユーザー名の解析 |
+| Scheduler / API | 単一ページの通信間隔・可視性・排他制御 / HTTP と JSON |
+| Storage / Settings / InstanceSettings | メモリーと永続領域 / 共通設定 / ページ固有設定 |
+| Standings | お気に入り順位・問題統計の加工、ジャッジ状態と確定の通知 |
+| StandingsHTML / ProblemsHTML / SettingHTML | 順位表・問題統計・設定フォームの DOM 生成 |
+| Sidebar | ページ名をキーにした DOM の登録・更新・切替、開閉・時計の表示 |
+
+権限は AtCoder の順位表を取得する `GM_xmlhttpRequest` と設定メニュー用の `GM_registerMenuCommand` です。
 
 ## ライセンス
 
-[MIT License](LICENSE) で公開しています。
-
-本ソフトウェアは現状のまま、無保証で提供されます。利用によって生じた損害について、
-作者は責任を負いません。
+[MIT License](LICENSE)

@@ -1,0 +1,68 @@
+import css from './sidebar.css';
+import {createElement} from './dom';
+import {InstanceSettings} from './InstanceSettings';
+import {Settings} from './Settings';
+
+export class Sidebar {
+    private static pages = new Map<string, HTMLElement>();
+    private static buttons = new Map<string, HTMLButtonElement>();
+    private static bar = createElement('div', {id: 'acs-tab-bar'});
+    private static clock = createElement('span', {id: 'acs-clock', text: '--:--:--'});
+    private static content = createElement('section', {className: 'acs-panel-content is-active'});
+    private static panel = createElement('aside', {id: 'acs-sidebar'});
+    private static toggle = createElement('button', {id: 'acs-sidebar-toggle', text: '順位表',
+        attributes: {type: 'button', 'aria-label': 'AtCoder Sidebar を開閉'}});
+    static init() {
+        document.head.append(createElement('style', {text: css}));
+        this.bar.append(this.clock);
+        this.panel.append(this.bar, this.content);
+        document.body.append(this.panel, this.toggle);
+        this.toggle.addEventListener('click', () => this.setOpen(!InstanceSettings.open));
+        const resize = () => {
+            const style = document.documentElement.style;
+            style.setProperty('--acs-panel-width', Settings.value.panelWidth + 'px');
+            style.setProperty('--acs-panel-height', Settings.value.panelHeight + 'px');
+        };
+        resize();
+        Settings.events.addEventListener('changed', resize);
+        this.setOpen(false);
+        this.syncClock();
+    }
+    private static syncClock() {
+        const source = document.getElementById('fixed-server-timer');
+        if (!source) {
+            window.setTimeout(() => this.syncClock(), 500);
+            return;
+        }
+        const sync = () => { this.clock.textContent = source.textContent.trim() || '--:--:--'; };
+        sync();
+        new MutationObserver(sync).observe(source, {subtree: true, childList: true, characterData: true});
+    }
+    static setOpen(open: boolean) {
+        InstanceSettings.open = open;
+        this.panel.classList.toggle('is-open', open);
+        this.toggle.classList.toggle('is-open', open);
+        this.toggle.setAttribute('aria-expanded', String(open));
+    }
+    static select(name: string) {
+        const page = this.pages.get(name);
+        if (!page) return;
+        InstanceSettings.page = name;
+        this.content.replaceChildren(page);
+        for (const [label, button] of this.buttons) {
+            button.classList.toggle('is-active', label === name);
+            button.setAttribute('aria-selected', String(label === name));
+        }
+    }
+    static updatePage(name: string, element: HTMLElement) {
+        if (!this.pages.has(name)) {
+            const button = createElement('button', {className: 'acs-tab-button', text: name,
+                attributes: {type: 'button', 'aria-selected': 'false'}});
+            button.addEventListener('click', () => this.select(name));
+            this.bar.insertBefore(button, this.clock);
+            this.buttons.set(name, button);
+        }
+        this.pages.set(name, element);
+        if (!InstanceSettings.page || InstanceSettings.page === name) this.select(name);
+    }
+}

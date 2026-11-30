@@ -1,0 +1,69 @@
+import {Storage} from './Storage';
+import {ParsePage} from './ParsePage';
+
+type Result = {Status?: number; Pending?: boolean; Count?: number; Score: number};
+type Row = {UserScreenName: string; UserIsDeleted?: boolean; Rank: number; Rating: number;
+    Competitions: number; TaskResults?: Record<string, Result>};
+export type RawStandings = {TaskInfo: {TaskScreenName: string; Assignment: string}[];
+    StandingsData: Row[]; Fixed?: boolean};
+type Status = 'ac' | 'pending' | 'wa' | 'none';
+export type State = Readonly<{judging: boolean; fixed: boolean}>;
+type Task = Readonly<{name: string; assignment: string}>;
+type Data = State & {
+    readonly taskMeta: readonly Task[];
+    readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[]; readonly solvedByCurrentUser: boolean})[];
+    readonly standings: readonly Readonly<{user: string; rank: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
+};
+
+function favorites() {
+    const users = new Set<string>();
+    try {
+        const saved: unknown = JSON.parse(localStorage.getItem('fav') ?? '[]');
+        if (Array.isArray(saved)) for (const user of saved) if (typeof user === 'string') users.add(user);
+    } catch { /* ログインユーザーだけでも表示する。 */ }
+    if (ParsePage.info.currentUser) users.add(ParsePage.info.currentUser);
+    return users;
+}
+function status(result?: Result): Status {
+    if (result?.Status === 1) return 'ac';
+    if (result?.Pending) return 'pending';
+    return (result?.Count ?? 0) > 0 ? 'wa' : 'none';
+}
+function innerRating(rating: number, competitions: number) {
+    const normalized = rating < 400 ? 400 * (1 - Math.log(400 / rating)) : rating;
+    const adjustment = Math.sqrt(1 - 0.81 ** competitions) / (1 - 0.9 ** competitions) - 1;
+    return normalized + 1200 * adjustment / (Math.sqrt(19) - 1);
+}
+
+export class Standings {
+    static readonly events = new EventTarget();
+    static get data() { return Storage.get<Data>('standings'); }
+    static update(raw: RawStandings) {
+        const previous = this.data;
+        const {currentUser} = ParsePage.info;
+        const users = favorites();
+        const rows = raw.StandingsData;
+        const me = rows.find(row => row.UserScreenName === currentUser);
+        const taskMeta = raw.TaskInfo.map(task => ({name: task.TaskScreenName, assignment: task.Assignment}));
+        const tasks = taskMeta.map(task => {
+            const entries = rows.filter(row => !row.UserIsDeleted && row.TaskResults?.[task.name]);
+            const result = (row: Row) => row.TaskResults![task.name];
+            const maximum = entries.reduce((score, row) => Math.max(score, result(row).Score), 0);
+            const ratings = maximum > 0 ? entries
+                .filter(row => row.Competitions > 0 && result(row).Score === maximum)
+                .map(row => innerRating(Math.max(1, row.Rating), row.Competitions)).sort((a, b) => a - b) : [];
+            return {...task, acCount: entries.filter(row => result(row).Status === 1).length, ratings,
+                solvedByCurrentUser: me?.TaskResults?.[task.name]?.Status === 1};
+        });
+        const standings = rows.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => ({
+            user: row.UserScreenName, rank: row.Rank, isCurrentUser: row.UserScreenName === currentUser,
+            results: Object.fromEntries(taskMeta.map(({name}) => [name, status(row.TaskResults?.[name])])),
+        }));
+        const judging = Object.values(me?.TaskResults ?? {}).some(result => result?.Pending);
+        const fixed = raw.Fixed === true;
+        Storage.set<Data>('standings', {taskMeta, tasks, standings, judging, fixed});
+        this.events.dispatchEvent(new CustomEvent<State>('updated', {detail: {judging, fixed}}));
+        if (judging !== (previous?.judging ?? false)) this.events.dispatchEvent(new Event(judging ? 'judgeStart' : 'judgeEnd'));
+        if (fixed && !previous?.fixed) this.events.dispatchEvent(new Event('fixed'));
+    }
+}

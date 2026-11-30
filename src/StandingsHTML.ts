@@ -1,5 +1,6 @@
 import {createElement, createMessage} from './dom';
 import {Standings} from './Standings';
+import {RATING_BANDS} from './ratingBands';
 
 export class StandingsHTML {
     static render() {
@@ -44,6 +45,9 @@ export class StandingsHTML {
             const user = row.insertCell();
             user.className = 'acs-sticky acs-sticky-user acs-user';
             user.textContent = standing.user;
+            user.style.color = standing.rating > 0
+                ? RATING_BANDS[Math.min(Math.floor(standing.rating / 400), RATING_BANDS.length - 1)].color
+                : '#000';
 
             taskMeta.forEach(task => {
                 const cell = row.insertCell();

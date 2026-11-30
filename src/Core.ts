@@ -17,11 +17,7 @@ export class Core {
         Settings.init();
         Sidebar.init();
         this.renderStandings();
-        Sidebar.updatePage('設定', SettingHTML.render());
-        GM_registerMenuCommand('AtCoder Sidebar 設定', () => {
-            Sidebar.select('設定');
-            Sidebar.setOpen(true);
-        });
+        GM_registerMenuCommand('AtCoder Sidebar 設定', () => SettingHTML.open());
         this.scheduler = new Scheduler(async () => {
             const raw = await API.json<RawStandings>('https://atcoder.jp/contests/' + encodeURIComponent(contestId) + '/standings/json');
             Standings.update(raw);

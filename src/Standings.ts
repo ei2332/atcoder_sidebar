@@ -12,7 +12,7 @@ type Task = Readonly<{name: string; assignment: string}>;
 type Data = State & {
     readonly taskMeta: readonly Task[];
     readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[]; readonly solvedByCurrentUser: boolean})[];
-    readonly standings: readonly Readonly<{user: string; rank: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
+    readonly standings: readonly Readonly<{user: string; rank: number; rating: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
 };
 
 function favorites() {
@@ -57,8 +57,9 @@ export class Standings {
         });
         const standings = rows.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => ({
             user: row.UserScreenName, rank: row.Rank, isCurrentUser: row.UserScreenName === currentUser,
+            rating: Number.isFinite(row.Rating) ? row.Rating : 0,
             results: Object.fromEntries(taskMeta.map(({name}) => [name, status(row.TaskResults?.[name])])),
-        }));
+        })).sort((a, b) => a.rank - b.rank || b.rating - a.rating || a.user.localeCompare(b.user, 'en'));
         const judging = Object.values(me?.TaskResults ?? {}).some(result => result?.Pending);
         const fixed = raw.Fixed === true;
         Storage.set<Data>('standings', {taskMeta, tasks, standings, judging, fixed});

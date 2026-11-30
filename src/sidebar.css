@@ -1,53 +1,107 @@
-#acs-sidebar.is-open ~ #fixed-server-timer,
-body:has(#acs-sidebar.is-open) #fixed-server-timer {
+body:has(#acs-sidebar.is-open.acs-hide-clock) #fixed-server-timer {
     display: none !important;
 }
 
 :root {
+    --acs-surface: color-mix(in srgb, var(--acs-bg) 94%, var(--acs-ink));
     --acs-panel-width: 340px;
     --acs-panel-height: 340px;
+    --acs-drawer-width: min(var(--acs-panel-width), calc(100vw - 44px));
+    --acs-drawer-height: min(var(--acs-panel-height), calc(100vh - 44px));
 }
 
 #acs-sidebar {
     position: fixed;
-    right: calc(-1 * var(--acs-panel-width));
-    bottom: 0;
     z-index: 9998;
     display: flex;
     flex-direction: column;
-    width: var(--acs-panel-width);
-    height: var(--acs-panel-height);
+    box-sizing: border-box;
+    color: var(--acs-ink);
+    width: var(--acs-drawer-width);
+    height: var(--acs-drawer-height);
     overflow: hidden;
-    background: #fff;
+    background: var(--acs-bg);
     border: 1px solid #ccc;
-    border-bottom: 0;
-    border-radius: 6px 6px 0 0;
+    border-radius: var(--acs-corners);
     box-shadow: -2px -2px 12px rgba(0, 0, 0, 0.15);
-    transition: right 0.3s ease;
+    transform: translate(var(--acs-slide-x, 0), var(--acs-slide-y, 0));
+    visibility: hidden;
+    transition: transform 0.3s ease, visibility 0s 0.3s;
 }
 
 #acs-sidebar.is-open {
-    right: 0;
+    transform: none;
+    visibility: visible;
+    transition-delay: 0s;
 }
 
 #acs-sidebar-toggle {
     position: fixed;
-    right: 0;
-    bottom: 8px;
     z-index: 9999;
+    width: max-content;
+    height: max-content;
+    white-space: nowrap;
     padding: 12px 6px;
-    color: #fff;
+    color: var(--acs-accent-ink);
     font-size: 13px;
     writing-mode: vertical-rl;
-    cursor: pointer;
-    background: #00a0e9;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    background: var(--acs-accent);
     border: 0;
-    border-radius: 4px 0 0 4px;
-    transition: right 0.3s ease;
+    border-radius: var(--acs-corners);
+    transition: transform 0.3s ease;
 }
 
+#acs-sidebar[data-edge="left"], #acs-sidebar-toggle[data-edge="left"] {
+    left: 0;
+    --acs-corners: 0 5px 5px 0;
+    --acs-slide-x: -100%;
+    --acs-open-x: var(--acs-drawer-width);
+}
+#acs-sidebar[data-edge="right"], #acs-sidebar-toggle[data-edge="right"] {
+    right: 0;
+    --acs-corners: 5px 0 0 5px;
+    --acs-slide-x: 100%;
+    --acs-open-x: calc(-1 * var(--acs-drawer-width));
+}
+#acs-sidebar[data-edge="left"], #acs-sidebar[data-edge="right"],
+#acs-sidebar-toggle[data-edge="left"], #acs-sidebar-toggle[data-edge="right"] {
+    top: var(--acs-along);
+    translate: 0 var(--acs-offset);
+}
+#acs-sidebar[data-edge="top"], #acs-sidebar-toggle[data-edge="top"] {
+    top: 0;
+    --acs-corners: 0 0 5px 5px;
+    --acs-slide-y: -100%;
+    --acs-open-y: var(--acs-drawer-height);
+}
+#acs-sidebar[data-edge="bottom"], #acs-sidebar-toggle[data-edge="bottom"] {
+    bottom: 0;
+    --acs-corners: 5px 5px 0 0;
+    --acs-slide-y: 100%;
+    --acs-open-y: calc(-1 * var(--acs-drawer-height));
+}
+#acs-sidebar[data-edge="top"], #acs-sidebar[data-edge="bottom"],
+#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {
+    left: var(--acs-along);
+    translate: var(--acs-offset) 0;
+}
+#acs-sidebar-toggle[data-edge="top"], #acs-sidebar-toggle[data-edge="bottom"] {
+    writing-mode: horizontal-tb;
+    padding: 6px 12px;
+}
 #acs-sidebar-toggle.is-open {
-    right: var(--acs-panel-width);
+    cursor: pointer;
+    transform: translate(var(--acs-open-x, 0), var(--acs-open-y, 0));
+}
+#acs-sidebar-toggle.is-dragging {
+    inset: var(--acs-drag-y) auto auto var(--acs-drag-x);
+    transition: none;
+    transform: none;
+    translate: none;
+    cursor: grabbing;
 }
 
 #acs-tab-bar {
@@ -56,15 +110,15 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
     align-items: center;
     min-width: 0;
     overflow-x: auto;
-    background: #f5f5f5;
-    border-bottom: 2px solid #00a0e9;
+    background: var(--acs-surface);
+    border-bottom: 2px solid var(--acs-accent);
 }
 
 .acs-tab-button {
     flex: 0 0 auto;
     padding: 6px 14px;
     margin-bottom: -2px;
-    color: #888;
+    color: var(--acs-ink);
     font-size: 12px;
     font-weight: bold;
     white-space: nowrap;
@@ -75,16 +129,16 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
 }
 
 .acs-tab-button.is-active {
-    color: #00a0e9;
-    background: #fff;
-    border-bottom-color: #00a0e9;
+    color: var(--acs-accent-ink);
+    background: var(--acs-accent);
+    border-bottom-color: var(--acs-accent);
 }
 
 #acs-clock {
     flex: 0 0 auto;
     padding: 0 10px;
     margin-left: auto;
-    color: #333;
+    color: var(--acs-ink);
     font-size: 12px;
     font-weight: bold;
     font-variant-numeric: tabular-nums;
@@ -105,7 +159,7 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
 
 .acs-message {
     padding: 16px;
-    color: #888;
+    color: var(--acs-ink);
     font-size: 12px;
     text-align: center;
 }
@@ -121,7 +175,7 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
     padding: 3px 4px;
     font-size: 10px;
     text-align: center;
-    background: #f0f0f0;
+    background: var(--acs-surface);
     border-bottom: 2px solid #ccc;
 }
 
@@ -137,9 +191,9 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
 }
 
 .acs-problem-label a {
-    color: #00a0e9;
+    color: inherit;
     font-weight: bold;
-    text-decoration: none;
+    text-decoration: underline var(--acs-accent) 2px;
 }
 
 .acs-problem-label a:hover {
@@ -177,14 +231,14 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
     position: sticky;
     top: 0;
     z-index: 2;
-    background: #f0f0f0;
+    background: var(--acs-surface);
     border-bottom: 2px solid #ccc;
 }
 
 .acs-sticky {
     position: sticky;
     z-index: 1;
-    background: #fff;
+    background: var(--acs-bg);
 }
 
 .acs-sticky-rank { left: 0; }
@@ -192,7 +246,7 @@ body:has(#acs-sidebar.is-open) #fixed-server-timer {
 
 thead .acs-sticky {
     z-index: 3;
-    background: #f0f0f0;
+    background: var(--acs-surface);
 }
 
 .acs-user {
@@ -206,15 +260,23 @@ thead .acs-sticky {
 .acs-status-ac { color: #009900; font-weight: bold; }
 .acs-status-wa { color: #cc0000; }
 
+.acs-current-user td, .acs-solved-problem td { color: #222; }
 .acs-current-user td { background: #fff176 !important; }
 .acs-solved-problem td { background: #81c784 !important; }
 
 #acs-settings-dialog {
-    max-width: 300px;
+    width: 300px;
+    max-width: calc(100vw - 32px);
+    border: 0;
+    margin: auto;
     padding: 20px;
     background: #fff;
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+#acs-settings-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.5);
 }
 
 #acs-settings-dialog h3 {
@@ -232,7 +294,7 @@ thead .acs-sticky {
     text-align: left;
 }
 
-.acs-settings-row input {
+.acs-settings-row input[type="number"] {
     box-sizing: border-box;
     width: 100%;
     padding: 4px;

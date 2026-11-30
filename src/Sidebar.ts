@@ -1,7 +1,17 @@
 import css from './sidebar.css';
 import {createElement} from './dom';
+import {attachDock} from './dock';
 import {InstanceSettings} from './InstanceSettings';
 import {Settings} from './Settings';
+
+function contrastingText(rgb: string) {
+    const linear = (start: number) => {
+        const channel = parseInt(rgb.slice(start, start + 2), 16) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+    return luminance > 0.179 ? '#000' : '#fff';
+}
 
 export class Sidebar {
     private static pages = new Map<string, HTMLElement>();
@@ -17,14 +27,20 @@ export class Sidebar {
         this.bar.append(this.clock);
         this.panel.append(this.bar, this.content);
         document.body.append(this.panel, this.toggle);
-        this.toggle.addEventListener('click', () => this.setOpen(!InstanceSettings.open));
-        const resize = () => {
+        attachDock(this.toggle, this.panel, () => this.setOpen(!InstanceSettings.open));
+        const applySettings = () => {
             const style = document.documentElement.style;
             style.setProperty('--acs-panel-width', Settings.value.panelWidth + 'px');
             style.setProperty('--acs-panel-height', Settings.value.panelHeight + 'px');
+            const {backgroundColor, accentColor} = Settings.value;
+            style.setProperty('--acs-bg', backgroundColor);
+            style.setProperty('--acs-ink', contrastingText(backgroundColor));
+            style.setProperty('--acs-accent', accentColor);
+            style.setProperty('--acs-accent-ink', contrastingText(accentColor));
+            this.panel.classList.toggle('acs-hide-clock', Settings.value.hidePageClock);
         };
-        resize();
-        Settings.events.addEventListener('changed', resize);
+        applySettings();
+        Settings.events.addEventListener('changed', applySettings);
         this.setOpen(false);
         this.syncClock();
     }
@@ -43,6 +59,7 @@ export class Sidebar {
         this.panel.classList.toggle('is-open', open);
         this.toggle.classList.toggle('is-open', open);
         this.toggle.setAttribute('aria-expanded', String(open));
+        this.toggle.title = open ? 'クリックで閉じる' : 'クリックで開く、ドラッグで位置を変更';
     }
     static select(name: string) {
         const page = this.pages.get(name);

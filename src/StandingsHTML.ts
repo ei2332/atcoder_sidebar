@@ -1,5 +1,6 @@
 import {createElement, createMessage} from './dom';
 import {Standings} from './Standings';
+import {Settings} from './Settings';
 import {RATING_BANDS} from './ratingBands';
 
 export class StandingsHTML {
@@ -20,6 +21,9 @@ export class StandingsHTML {
             cell.style.width = header.width;
             headerRow.appendChild(cell);
         });
+        const showPerf = Settings.value.showPerf;
+        if (showPerf) headerRow.appendChild(createElement('th', {text: '予測Perf',
+            attributes: {title: '現在のRated内順位から推定したパフォーマンス（ABC430以降は成績ページの表示尺度）'}}));
         taskMeta.forEach(task => {
             const cell = createElement('th', {text: task.assignment});
             cell.style.width = '28px';
@@ -29,7 +33,7 @@ export class StandingsHTML {
         const body = table.createTBody();
         if (cache.standings.length === 0) {
             const cell = body.insertRow().insertCell();
-            cell.colSpan = 2 + taskMeta.length;
+            cell.colSpan = headerRow.cells.length;
             cell.appendChild(createMessage('お気に入りユーザーがいません'));
             return table;
         }
@@ -49,6 +53,7 @@ export class StandingsHTML {
                 ? RATING_BANDS[Math.min(Math.floor(standing.rating / 400), RATING_BANDS.length - 1)].color
                 : '#000';
 
+            if (showPerf) row.insertCell().textContent = standing.performance == null ? '—' : String(standing.performance);
             taskMeta.forEach(task => {
                 const cell = row.insertCell();
                 const status = standing.results[task.name];

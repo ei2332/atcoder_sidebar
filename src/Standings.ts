@@ -1,9 +1,12 @@
 import {Storage} from './Storage';
 import {ParsePage} from './ParsePage';
 import {defaultInnerRating, predictDifficulty} from './difficulty';
+import {predictAbcPerformances} from './abcPerformance';
+import {predictPerformances} from './performance';
 
 type Result = {Status?: number; Pending?: boolean; Count?: number; Failure?: number; Score: number};
 type Row = {UserScreenName: string; UserIsDeleted?: boolean; Rank: number; Rating: number;
+    IsRated?: boolean; IsTeam?: boolean;
     Competitions: number; OldRating?: number; TotalResult?: {Count?: number}; TaskResults?: Record<string, Result>};
 export type RawStandings = {TaskInfo: {TaskScreenName: string; Assignment: string}[];
     StandingsData: Row[]; Fixed?: boolean};
@@ -14,7 +17,8 @@ export type Data = State & {
     readonly taskMeta: readonly Task[];
     readonly tasks: readonly (Task & {readonly acCount: number; readonly ratings: readonly number[];
         readonly prediction: ReturnType<typeof predictDifficulty>; readonly solvedByCurrentUser: boolean})[];
-    readonly standings: readonly Readonly<{user: string; rank: number; rating: number; isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
+    readonly standings: readonly Readonly<{user: string; rank: number; rating: number; performance: number | null;
+        isCurrentUser: boolean; results: Readonly<Record<string, Status>>}>[];
 };
 
 function favorites() {
@@ -45,15 +49,36 @@ export class Standings {
         const users = favorites();
         const rows = raw.StandingsData;
         const fallback = defaultInnerRating(ParsePage.info.contestId ?? '');
-        const useOld = raw.Fixed === true && rows.some(row => Number(row.OldRating) > 0);
-        const participants = rows.filter(row => !row.UserIsDeleted && row.TaskResults &&
-            (Number(row.TotalResult?.Count) > 0 || Object.values(row.TaskResults).some(r =>
-                r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending))));
-        const participantRatings = participants.map(row => {
-            const rating = Number(useOld ? row.OldRating : row.Rating);
+        const participants = rows.flatMap(row => {
+            const rating = raw.Fixed ? row.OldRating : row.Rating;
+            const submitted = row.TotalResult?.Count ?? Object.values(row.TaskResults ?? {}).some(r =>
+                r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending));
+            if (!submitted || !Number.isFinite(row.Competitions) || row.Competitions <= 0 ||
+                typeof rating !== 'number' || !Number.isFinite(rating) || rating <= 0) return [];
+            return [{row, ability: innerRating(rating, row.Competitions)}];
+        });
+        const ratedParticipants = participants.filter(({row}) => row.IsRated);
+        const allRatings = participants.map(p => p.ability);
+        const ratedRatings = ratedParticipants.map(p => p.ability);
+        const estimateAbility = (row: Row, rating: number) => {
             return Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0
                 ? innerRating(rating, row.Competitions) : fallback;
-        });
+        };
+        const contest = ParsePage.info.contestId ?? '';
+        const modernAbc = /^abc(\d+)$/i.exec(contest);
+        const useBlend = modernAbc !== null && Number(modernAbc[1]) >= 430;
+        const eligible = (row: Row) => row.IsRated === true && !row.IsTeam &&
+            Number.isInteger(row.Rank) && row.Rank > 0;
+        const rated = /^(abc|arc|agc)\d+$/i.test(contest)
+            ? rows.filter(row => eligible(row) && (useBlend || !row.UserIsDeleted)) : [];
+        const wanted = new Set(rated.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => row.Rank));
+        const performances = useBlend ? predictAbcPerformances(rated.map(row => {
+            const rating = raw.Fixed ? row.OldRating : row.Rating;
+            return {rank: row.Rank, rating: Number.isFinite(rating) && rating! > 0 ? rating! : 0,
+                competitions: Number.isInteger(row.Competitions) && row.Competitions > 0 ? row.Competitions : 0};
+        }), wanted, raw.Fixed === true) : predictPerformances(rated.map(row => ({
+            rank: row.Rank, ability: estimateAbility(row, Number(raw.Fixed ? row.OldRating : row.Rating)),
+        })), wanted);
         const me = rows.find(row => row.UserScreenName === currentUser);
         const taskMeta = raw.TaskInfo.map(task => ({name: task.TaskScreenName, assignment: task.Assignment}));
         const tasks = taskMeta.map(task => {
@@ -63,13 +88,21 @@ export class Standings {
             const ratings = maximum > 0 ? entries
                 .filter(row => row.Competitions > 0 && result(row).Score === maximum)
                 .map(row => innerRating(Math.max(1, row.Rating), row.Competitions)).sort((a, b) => a - b) : [];
-            const accepted = maximum > 0 ? entries.filter(row => result(row).Score === maximum).length : 0;
+            const abcTask = /^abc(\d+)_([ab])$/i.exec(task.name);
+            const ratedOnly = abcTask !== null && Number(abcTask[1]) >= 42;
+            const cohort = ratedOnly ? ratedParticipants : participants;
+            const fullScore = rows.reduce((best, row) => Math.max(best, row.TaskResults?.[task.name]?.Score ?? 0), 0);
+            const accepted = fullScore > 0 ? cohort.filter(({row}) => {
+                const submission = row.TaskResults?.[task.name];
+                return submission?.Status === 1 && submission.Score === fullScore;
+            }).length : 0;
             return {...task, acCount: entries.filter(row => result(row).Status === 1).length, ratings,
-                prediction: predictDifficulty(participantRatings, accepted),
+                prediction: predictDifficulty(ratedOnly ? ratedRatings : allRatings, accepted),
                 solvedByCurrentUser: me?.TaskResults?.[task.name]?.Status === 1};
         });
         const standings = rows.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => ({
             user: row.UserScreenName, rank: row.Rank, isCurrentUser: row.UserScreenName === currentUser,
+            performance: eligible(row) ? performances.get(row.Rank) ?? null : null,
             rating: Number.isFinite(row.Rating) ? row.Rating : 0,
             results: Object.fromEntries(taskMeta.map(({name}) => [name, status(row.TaskResults?.[name])])),
         })).sort((a, b) => a.rank - b.rank || b.rating - a.rating || a.user.localeCompare(b.user, 'en'));

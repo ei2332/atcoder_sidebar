@@ -33,9 +33,12 @@ export class SettingHTML {
         form.append(createElement('div', {className: 'acs-settings-row'}, [clockLabel]));
         const showDifficulty = createElement('input', {attributes: {type: 'checkbox'}});
         showDifficulty.checked = Settings.value.showDifficulty;
+        const showPerf = createElement('input', {attributes: {type: 'checkbox'}});
+        showPerf.checked = Settings.value.showPerf;
         form.append(createElement('fieldset', {className: 'acs-settings-row'}, [
             createElement('legend', {text: '予測機能'}),
             createElement('label', {}, [showDifficulty, document.createTextNode(' 問題の推定難易度を表示')]),
+            createElement('label', {}, [showPerf, document.createTextNode(' 順位表に予測Perfを表示')]),
             createElement('small', {text: '※ 予測値は目安です。正確性は保証されません。'}),
         ]));
         const message = createElement('output', {attributes: {'aria-live': 'polite'}});
@@ -48,7 +51,7 @@ export class SettingHTML {
         form.addEventListener('submit', event => {
             event.preventDefault();
             const config: Config = {...Settings.value, hidePageClock: hideClock.checked,
-                accentColor: accent.value, showDifficulty: showDifficulty.checked};
+                accentColor: accent.value, showDifficulty: showDifficulty.checked, showPerf: showPerf.checked};
             for (const [key, input] of inputs) config[key] = input.valueAsNumber;
             try {
                 Settings.save(config);

@@ -20,8 +20,8 @@ export class Core {
         Sidebar.init(new SidebarSession(contestId, ParsePage.info.currentUser));
         this.renderStandings();
         GM_registerMenuCommand('AtCoder Sidebar 設定', () => SettingHTML.open());
-        Settings.events.addEventListener('changed', () => Sidebar.updatePage('難易度', ProblemsHTML.render()));
-        const sync = new TabSync('acs:standings:v2:' + JSON.stringify([contestId, ParsePage.info.currentUser]));
+        Settings.events.addEventListener('changed', () => this.renderStandings());
+        const sync = new TabSync('acs:standings:v4:' + JSON.stringify([contestId, ParsePage.info.currentUser]));
         this.scheduler = new Scheduler(sync, async timeout => {
             const raw = await API.json<RawStandings>('https://atcoder.jp/contests/' + encodeURIComponent(contestId) + '/standings/json', timeout);
             return Standings.process(raw);

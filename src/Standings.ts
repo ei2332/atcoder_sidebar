@@ -49,15 +49,21 @@ export class Standings {
         const users = favorites();
         const rows = raw.StandingsData;
         const fallback = defaultInnerRating(ParsePage.info.contestId ?? '');
-        const useOld = raw.Fixed === true && rows.some(row => Number(row.OldRating) > 0);
-        const participants = rows.filter(row => !row.UserIsDeleted && row.TaskResults &&
-            (Number(row.TotalResult?.Count) > 0 || Object.values(row.TaskResults).some(r =>
-                r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending))));
+        const participants = rows.flatMap(row => {
+            const rating = raw.Fixed ? row.OldRating : row.Rating;
+            const submitted = row.TotalResult?.Count ?? Object.values(row.TaskResults ?? {}).some(r =>
+                r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending));
+            if (!submitted || !Number.isFinite(row.Competitions) || row.Competitions <= 0 ||
+                typeof rating !== 'number' || !Number.isFinite(rating) || rating <= 0) return [];
+            return [{row, ability: innerRating(rating, row.Competitions)}];
+        });
+        const ratedParticipants = participants.filter(({row}) => row.IsRated);
+        const allRatings = participants.map(p => p.ability);
+        const ratedRatings = ratedParticipants.map(p => p.ability);
         const estimateAbility = (row: Row, rating: number) => {
             return Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0
                 ? innerRating(rating, row.Competitions) : fallback;
         };
-        const participantRatings = participants.map(row => estimateAbility(row, Number(useOld ? row.OldRating : row.Rating)));
         const contest = ParsePage.info.contestId ?? '';
         const modernAbc = /^abc(\d+)$/i.exec(contest);
         const useBlend = modernAbc !== null && Number(modernAbc[1]) >= 430;
@@ -82,9 +88,16 @@ export class Standings {
             const ratings = maximum > 0 ? entries
                 .filter(row => row.Competitions > 0 && result(row).Score === maximum)
                 .map(row => innerRating(Math.max(1, row.Rating), row.Competitions)).sort((a, b) => a - b) : [];
-            const accepted = maximum > 0 ? entries.filter(row => result(row).Score === maximum).length : 0;
+            const abcTask = /^abc(\d+)_([ab])$/i.exec(task.name);
+            const ratedOnly = abcTask !== null && Number(abcTask[1]) >= 42;
+            const cohort = ratedOnly ? ratedParticipants : participants;
+            const fullScore = rows.reduce((best, row) => Math.max(best, row.TaskResults?.[task.name]?.Score ?? 0), 0);
+            const accepted = fullScore > 0 ? cohort.filter(({row}) => {
+                const submission = row.TaskResults?.[task.name];
+                return submission?.Status === 1 && submission.Score === fullScore;
+            }).length : 0;
             return {...task, acCount: entries.filter(row => result(row).Status === 1).length, ratings,
-                prediction: predictDifficulty(participantRatings, accepted),
+                prediction: predictDifficulty(ratedOnly ? ratedRatings : allRatings, accepted),
                 solvedByCurrentUser: me?.TaskResults?.[task.name]?.Status === 1};
         });
         const standings = rows.filter(row => !row.UserIsDeleted && users.has(row.UserScreenName)).map(row => ({

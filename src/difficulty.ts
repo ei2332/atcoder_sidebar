@@ -10,7 +10,7 @@ export function defaultInnerRating(contestId: string) {
 }
 
 export function predictDifficulty(ratings: readonly number[], accepted: number) {
-    if (accepted <= 100 || accepted > ratings.length) return null;
+    if (accepted < 50 || accepted > ratings.length) return null;
     let low = -10000;
     let high = 10000;
     if (accepted < ratings.length) {
